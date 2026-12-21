@@ -229,14 +229,13 @@ fn transform(mut image: RgbaImage, item: &Item) -> Result<Vec<u8>> {
 }
 
 fn check_version(job: &Job) -> Result<()> {
-    let output = job.output.as_ref().context("생성 원본 정보 누락")?;
-    let graph = if job.reference_id.is_some() {
-        crate::edit_graph_hash()
-    } else {
-        crate::graph_hash()
-    };
     ensure!(
-        output.model_hash == WEIGHTS[0].sha && output.graph_hash == graph,
+        job.trashed_at.is_none(),
+        "휴지통에 있는 원본 또는 기준본은 납품할 수 없습니다."
+    );
+    let output = job.output.as_ref().context("생성 원본 정보 누락")?;
+    ensure!(
+        output.model_hash == WEIGHTS[0].sha && output.graph_hash == crate::graph_hash_for_job(job),
         "VERSION_MISMATCH · 현재 검토한 가중치 또는 그래프와 원본 버전이 다릅니다."
     );
     Ok(())

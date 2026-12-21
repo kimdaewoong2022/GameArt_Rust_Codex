@@ -1,11 +1,12 @@
 import * as Dialog from "@radix-ui/react-dialog";
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { CheckCheck, Download, LoaderCircle, Undo2, X, ZoomIn } from "lucide-react";
 import { api, type Job, type Reference, type Review, type ReviewInput, type Snapshot } from "./api";
 import { directionSummary } from "./ArtDirection";
 import { timings } from "./JobControls";
 import { RightsPanel } from "./RightsPanel";
-import { jobName, successful, timestamp } from "./plan";
+import { isTrashed, jobName, successful, timestamp } from "./plan";
+import { AssetAction, TrashDetail, type MoveAsset } from "./AssetAction";
 import { decisions } from "./Results";
 import { StyleHistory } from "./ProjectForm";
 import { useReferences } from "./ReferencePicker";
@@ -16,30 +17,57 @@ const checklist = {
   background: ["원근·지평선", "주요 구조물", "광원·색상", "플레이 영역", "UI 가독성", "문자·로고"],
 };
 
+function PortraitGuide({ src, crop, opacity }: {
+  src: string; crop: NonNullable<Job["portraitCrop"]>; opacity: number;
+}) {
+  const canvas = useRef<HTMLCanvasElement>(null);
+  const { x, y, size } = crop;
+  const side = Math.min(1536, size);
+  useEffect(() => {
+    const bitmap = new Image();
+    bitmap.onload = () => {
+      const context = canvas.current?.getContext("2d");
+      context?.drawImage(bitmap, x, y, size, size, 0, 0, side, side);
+    };
+    bitmap.src = src;
+    return () => { bitmap.onload = null; };
+  }, [src, x, y, size, side]);
+  return <canvas ref={canvas} role="img" aria-label="표정 참조 영역" width={side} height={side} style={{ opacity }} />;
+}
+
 function Comparison({ job, snapshot, src }: { job: Job; snapshot: Snapshot; src: string }) {
-  const [other, setOther] = useState(job.referenceId ? "reference" : "");
+  const hasGuide = job.referenceId && (job.portraitCrop || job.mirrorRear);
+  const [other, setOther] = useState(hasGuide ? "guide" : job.referenceId ? "reference" : "");
   const [zoom, setZoom] = useState(100);
   const [overlay, setOverlay] = useState(false);
   const [opacity, setOpacity] = useState(50);
-  const reference = other === "reference";
-  const compare = useImage(snapshot.project.id, reference ? job.referenceId : other, reference ? "reference" : "output");
   const candidates = snapshot.jobs.filter(j => successful(j) && j.id !== job.id);
+  const guide = other === "guide" && !!hasGuide;
+  const reference = (other === "reference" || guide) && !!job.referenceId;
+  const selected = reference || candidates.some(j => j.id === other) ? other : "";
+  const compare = useImage(snapshot.project.id, reference ? job.referenceId : selected, reference ? "reference" : "output");
   const layered = !!compare.src && overlay;
+  const crop = guide && job.portraitCrop;
+  const opacityStyle = { opacity: layered ? opacity / 100 : 1 };
   return <section className="comparison">
     <div className="row">
-      <select aria-label="비교할 이미지" value={other} onChange={e => setOther(e.target.value)} disabled={!candidates.length && !job.referenceId}>
+      <select aria-label="비교할 이미지" value={selected} onChange={e => setOther(e.target.value)} disabled={!candidates.length && !job.referenceId}>
         <option value="">비교할 이미지 선택</option>
+        {hasGuide && <option value="guide">{job.portraitCrop ? "표정 참조 영역" : "후면용 좌우 반전 참조"}{layered ? "" : " · 오른쪽"}</option>}
         {job.referenceId && <option value="reference">이 작업의 참조 이미지{layered ? "" : " · 오른쪽"}</option>}
         {candidates.map(j => <option key={j.id} value={j.id}>{jobName(j)} · {j.seed} · {j.id.slice(0, 8)}</option>)}
       </select>
-      <label className="flex"><input type="checkbox" checked={overlay} disabled={!other}
+      <label className="flex"><input type="checkbox" checked={!!selected && overlay} disabled={!selected}
         onChange={e => setOverlay(e.target.checked)} />겹쳐 보기</label>
     </div>
     {compare.error && <p className="danger">{compare.error}</p>}
     <div className="viewport">
       <div className={layered ? "sheet layered" : "sheet"} style={{ width: zoom + "%", height: zoom + "%" }}>
         {src && <img src={src} alt="검수 이미지" />}
-        {compare.src && <img src={compare.src} alt={reference ? "참조 이미지" : "비교 이미지"} style={{ opacity: layered ? opacity / 100 : 1 }} />}
+        {compare.src && (crop ?
+          <PortraitGuide src={compare.src} crop={crop} opacity={opacityStyle.opacity} /> :
+          <img src={compare.src} alt={guide ? "후면용 좌우 반전 참조" : reference ? "참조 이미지" : "비교 이미지"}
+            style={{ ...opacityStyle, transform: guide ? "scaleX(-1)" : undefined }} />)}
       </div>
     </div>
     <div className="row">
@@ -73,6 +101,8 @@ function History({ projectId, job, reuse }: { projectId: string; job: Job; reuse
       {job.reducedFrom && <div><dt>해상도 축소 전 작업</dt><dd>{job.reducedFrom}</dd></div>}
       {timings(job) && <div><dt>구간별 시간</dt><dd>{timings(job)}</dd></div>}
       {directionSummary(job) && <div><dt>장면 및 고정 요소</dt><dd className="readable">{directionSummary(job)}</dd></div>}
+      {job.mirrorRear && <div><dt>후면 참조</dt><dd>정면 기준본 좌우 반전</dd></div>}
+      {job.portraitCrop && <div><dt>표정 참조 영역</dt><dd>왼쪽 {job.portraitCrop.x}px · 위 {job.portraitCrop.y}px · 한 변 {job.portraitCrop.size}px</dd></div>}
       {job.referenceId && <ReferenceHistory projectId={projectId} id={job.referenceId} />}
       {[
         ["작업 ID", job.id], ["등록", timestamp(job.createdAt)], ["시드", job.seed], ["스타일", "v" + job.version],
@@ -114,14 +144,24 @@ function Export({ projectId, job, busy, act }: {
   </form>;
 }
 
-export function Viewer({ snapshot, job, close, reuse, changed, derive }: {
+interface ViewerProps {
   snapshot: Snapshot;
   job: Job;
   close: () => void;
   reuse: () => void;
   changed: () => void;
   derive?: (reference?: Reference) => void;
-}) {
+  move?: MoveAsset;
+}
+
+export function Viewer(props: ViewerProps) {
+  const { snapshot, job, close, move } = props;
+  if (isTrashed(job)) return move ? <TrashDetail projectId={snapshot.project.id} job={job} close={close} move={move}
+    status={job.latestReviewStatus ? decisions[job.latestReviewStatus] : "미검수"} /> : null;
+  return successful(job) ? <ReviewDetail {...props} /> : null;
+}
+
+function ReviewDetail({ snapshot, job, close, reuse, changed, derive, move }: ViewerProps) {
   const projectId = snapshot.project.id;
   const [tab, setTab] = useState("검수");
   const [rows, setRows] = useState<Review[]>();
@@ -150,7 +190,10 @@ export function Viewer({ snapshot, job, close, reuse, changed, derive }: {
           <Dialog.Title className="flex">{jobName(job)} <small>시드 {job.seed} · 스타일 v{job.version}</small>
             <span className="tag accent">{!rows ? "확인 중" : rows.length ? decisions[rows[0].status] : "미검수"}</span>
           </Dialog.Title>
-          <Dialog.Close aria-label="닫기" className="icon" disabled={busy}><X /></Dialog.Close>
+          <div className="flex">
+            {move && <AssetAction job={job} move={move} disabled={busy} src={image.src} />}
+            <Dialog.Close aria-label="닫기" className="icon" disabled={busy}><X /></Dialog.Close>
+          </div>
         </header>
         <Comparison job={job} snapshot={snapshot} src={image.src} />
         <aside>

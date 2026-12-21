@@ -5,7 +5,8 @@ import type { Draft } from "./plan";
 const fields: Record<Kind, Record<string, [string, string]>> = {
   character: {
     body: ["외형", "athletic build"], proportions: ["비율", "six heads tall"], face: ["얼굴", "round face, amber eyes"],
-    hair: ["머리", "short silver hair"], outfit: ["의상", "green overcoat"], equipment: ["장비", "brass lantern"],
+    hair: ["머리", "short silver hair"], headwear: ["모자·후드", "mustard yellow hood worn up"],
+    outfit: ["의상", "green overcoat"], equipment: ["장비", "brass lantern clipped to the belt"],
     colors: ["색상", "moss green and ochre"], orientation: ["본인 기준 좌우", "lantern on the left hip"],
   },
   background: {
@@ -43,7 +44,7 @@ export function ArtDirection({ draft, parent, patch }: {
     </div>}
     <details>
       <summary>{character ? "캐릭터 고정 요소" : "배경 구도와 플레이 영역"} <small>고정 {count}개</small></summary>
-      <p>{character ? "영문으로 입력하면 기준본과 파생 작업에 모두 적용합니다." :
+      <p>{character ? "캐릭터 본인의 좌우를 기준으로 적으세요. 장비의 고정 방식과 모자·후드의 색과 착용 상태를 따로 지정할 수 있습니다." :
         "장면 설명은 영문으로 입력하세요. 자물쇠를 누르면 파생 작업에도 같은 값을 유지합니다."}</p>
       <div className="form-grid">
         {Object.entries(fields[kind]).map(([key, [label, placeholder]]) => {

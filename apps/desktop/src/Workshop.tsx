@@ -5,7 +5,8 @@ import {
 } from "lucide-react";
 import { api, type Batch, type Combo, type Job, type Kind, type Project } from "./api";
 import { ArtDirection } from "./ArtDirection";
-import { updateReference } from "./plan";
+import { expressionViews, isPortraitView, isTrashed, rearView, updateReference } from "./plan";
+import { PortraitFrame } from "./PortraitFrame";
 import { buildBatch, editSamples, kinds, randomSeed, samples, stylePrompt, variantName, variants, type Draft } from "./plan";
 import { ReferencePicker } from "./ReferencePicker";
 import { useImage } from "./useImage";
@@ -28,8 +29,8 @@ const presets = [
   [832, 1216, "전신"], [1024, 1024, "정방형"], [1280, 720, "가로형"], [512, 512, "소형"],
 ] as const;
 
-function usePreview(projectId: string, draft: Draft) {
-  const batch = useMemo(() => buildBatch(draft), [draft]);
+function usePreview(projectId: string, draft: Draft, blocked: string) {
+  const batch = useMemo(() => blocked || buildBatch(draft), [draft, blocked]);
   const [result, set] = useState<{ batch: Batch; combos: Combo[]; error?: string }>();
   useEffect(() => {
     if (typeof batch === "string") return;
@@ -54,7 +55,12 @@ export function Workshop({ project, jobs, draft, setDraft, switchKind, busy, rea
   const [file, pick] = useState<File>();
   const reference = useImage(project.id, referenceId, "reference");
   const parent = jobs.find(j => j.id === (draft.revisionOf || draft.parentJobId));
-  const { combos, batch, message } = usePreview(project.id, draft);
+  const editingCharacter = kind === "character" && !!referenceId;
+  const portrait = editingCharacter && views.some(isPortraitView);
+  const removed = jobs.some(job => (job.id === draft.revisionOf || job.id === draft.parentJobId) && isTrashed(job));
+  const blocked = removed ? "휴지통에 있는 기준본 또는 수정 대상입니다. 복원하거나 연결을 해제하세요."
+    : portrait && draft.portraitCrop === undefined ? reference.error || "얼굴 참조 영역을 확인하고 있습니다." : "";
+  const { combos, batch, message } = usePreview(project.id, draft, blocked);
   const selected = combos.filter(combo => combo.selected);
   const [customSize, setCustomSize] = useState(false);
   const preset = presets.findIndex(([w, h]) => w === width && h === height);
@@ -62,7 +68,14 @@ export function Workshop({ project, jobs, draft, setDraft, switchKind, busy, rea
   const previous = project.version !== draft.version;
   const real = mode === "real";
   const patch = (values: Partial<Draft>) => setDraft({ ...draft, ...values });
-  const selectViews = (values: string[]) => patch({ views: values, excluded: [] });
+  const selectViews = (values: string[], size?: [number,number]) => {
+    if (size) setCustomSize(false);
+    patch({ views: values, excluded: [],
+      ...(size ? { width: size[0], height: size[1] } : {}),
+      ...(editingCharacter && !prompt.trim() && values.some(view => isPortraitView(view) ||
+        variants.character.slice(1, 4).some(([, text]) => text === view)) ? { prompt: editSamples.character } : {}),
+    });
+  };
 
   return <fieldset className="two-col workshop" disabled={busy}>
     <div className="panel editor">
@@ -107,9 +120,15 @@ export function Workshop({ project, jobs, draft, setDraft, switchKind, busy, rea
       <section>
         <div className="row">
           <label>{kind === "character" ? "시점과 표정" : "시간대와 날씨"} <small>복수 선택</small></label>
-          {kind === "character" && <button className="text-link" onClick={() => selectViews(variants.character.slice(1, 4).map(([, v]) => v))}>
-            <ScanFace />3면도 선택
-          </button>}
+          {kind === "character" && <div className="flex">
+            <button className="text-link" title="기준본의 전신 크기로 정면·왼쪽 측면·후면 선택"
+              onClick={() => selectViews(variants.character.slice(1, 4).map(([, v]) => v),
+                editingCharacter ? parent ? [parent.width, parent.height] : [832, 1216] : undefined)}>
+              <ScanFace />3면도 선택
+            </button>
+            <button className="text-link" title="1024 × 1024 · 미소, 놀람, 찡그림"
+              onClick={() => selectViews(expressionViews, [1024, 1024])}>표정 3종</button>
+          </div>}
         </div>
         <div className="choices">
           {variants[kind].map(([label, view]) => {
@@ -121,6 +140,13 @@ export function Workshop({ project, jobs, draft, setDraft, switchKind, busy, rea
           })}
         </div>
         <p>{referenceId ? "모든 변형에 같은 참조 이미지를 사용합니다." : "변형별 문구를 프롬프트에 덧붙여 개별 생성합니다."}</p>
+        {editingCharacter && views.includes(rearView) && <div className="turnaround-note">
+          <label className="flex"><input type="checkbox" checked={draft.mirrorRear ?? true}
+            onChange={e => patch({ mirrorRear: e.target.checked })} />후면용 정면 참조 좌우 반전</label>
+          <p>정면 기준본에서만 켜세요. 왼쪽 허리 장비는 정면에서 화면 오른쪽, 후면에서 화면 왼쪽입니다. 검수에서 위치를 확인하세요.</p>
+        </div>}
+        {portrait && reference.src && <PortraitFrame key={referenceId} src={reference.src} crop={draft.portraitCrop}
+          change={portraitCrop => patch({ portraitCrop })} />}
       </section>
       <section className="generation-fields">
         <label>생성 크기

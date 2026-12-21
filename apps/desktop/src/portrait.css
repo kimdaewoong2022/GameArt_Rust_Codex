@@ -1,0 +1,38 @@
+.portrait-frame {
+  padding: 12px;
+  margin-top: 12px;
+  border: 1px solid var(--line);
+  background: var(--surface);
+  border-radius: 10px;
+}
+.portrait-preview:not([hidden]) {
+  display: grid;
+  align-items: center;
+  grid-template-columns: 1fr 1.3fr minmax(115px, 1.4fr);
+  gap: 12px;
+  margin: 12px 0;
+}
+.portrait-source {
+  position: relative;
+  justify-self: center;
+  max-width: 100%;
+  overflow: hidden;
+  border-radius: 5px;
+}
+.portrait-source img {
+  display: block;
+  max-width: 100%;
+  max-height: 154px;
+  cursor: crosshair;
+}
+.portrait-source span {
+  position: absolute;
+  border: 2px solid #714edb;
+  box-shadow: 0 0 0 500px #15152675;
+  pointer-events: none;
+}
+.portrait-preview > svg { width: 100%; height: auto; aspect-ratio: 1; border-radius: 6px; overflow: hidden; }
+.portrait-preview label { font-size: 12px; display: grid; gap: 1px; margin-top: 4px; }
+.portrait-preview input[type="range"] { padding: 0; width: 100%; height: 15px; min-width: 0; accent-color: var(--accent); }
+.portrait-preview small svg { width: 14px; height: 14px; }
+.turnaround-note { margin-top: 12px; padding-left: 12px; border-left: 2px solid var(--accent); }

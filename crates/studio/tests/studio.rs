@@ -10,6 +10,11 @@ use sha2::{Digest, Sha256};
 use tempfile::{TempDir, tempdir};
 use uuid::Uuid;
 
+#[path = "studio/continuity.rs"]
+mod continuity;
+#[path = "studio/trash.rs"]
+mod trash;
+
 fn input() -> ProjectInput {
     ProjectInput {
         name: "씨앗 등대".into(),
@@ -35,6 +40,8 @@ fn open() -> (TempDir, Studio, String) {
 fn batch(mode: &str) -> Batch {
     Batch {
         batch_id: Uuid::new_v4().to_string(),
+        portrait_crop: None,
+        mirror_rear: false,
         version: 1,
         kind: "character".into(),
         mode: mode.into(),
@@ -596,7 +603,8 @@ fn migration_keeps_existing_jobs_and_enqueue_is_atomic_on_db_error() {
     drop(studio);
     let conn = rusqlite::Connection::open(&database).unwrap();
     conn.execute_batch(
-        "DROP TABLE lineage; DROP TABLE reference_origins; DROP TABLE rights_reviews;
+        "DROP VIEW trashed_assets; DROP TABLE asset_trash;
+         DROP TABLE lineage; DROP TABLE reference_origins; DROP TABLE rights_reviews;
          DROP TABLE resolutions; DROP TABLE attempt_metrics; DROP TABLE reductions;
          ALTER TABLE recipes DROP COLUMN reference_id;
          DROP TABLE reference_images; DROP TABLE trends; PRAGMA user_version=1;",
@@ -807,7 +815,8 @@ fn v2_text_recipes_remain_idempotent_after_reference_migration() {
     drop(studio);
     let conn = rusqlite::Connection::open(database).unwrap();
     conn.execute_batch(
-        "DROP TABLE lineage; DROP TABLE reference_origins; DROP TABLE rights_reviews;
+        "DROP VIEW trashed_assets; DROP TABLE asset_trash;
+         DROP TABLE lineage; DROP TABLE reference_origins; DROP TABLE rights_reviews;
          DROP TABLE resolutions; DROP TABLE attempt_metrics; DROP TABLE reductions;
          ALTER TABLE recipes DROP COLUMN reference_id;
          DROP TABLE reference_images; PRAGMA user_version=2;",
@@ -922,6 +931,41 @@ fn oom_reduction_is_a_new_job_and_keeps_original_settings() {
     assert_eq!(child.seed, j.seed);
     assert_eq!(child.width, 768);
     assert_eq!(studio.job(&pid, &j.id).unwrap().width, 1024);
+}
+
+#[test]
+fn mixed_batch_uses_portrait_crop_only_for_portraits_after_restart_and_oom_reduction() {
+    let (root, studio, pid) = open();
+    let reference = import_reference(&studio, &pid);
+    let crop = PortraitCrop {
+        x: 200,
+        y: 64,
+        size: 384,
+    };
+    let request = Batch {
+        reference_id: Some(reference.id.clone()),
+        views: vec![
+            "Full-body front view, facing the viewer.".into(),
+            "Head and shoulders portrait with a gentle smile.".into(),
+        ],
+        portrait_crop: Some(crop),
+        ..batch("real")
+    };
+    let plan = studio.preview(&pid, &request).unwrap();
+    studio.enqueue_batch(&pid, request).unwrap();
+    drop(studio);
+    let studio = Studio::open(&root.path().join("게임 아트 작업실")).unwrap();
+    for (combo, expected_crop) in plan.iter().zip([None, Some(crop)]) {
+        let j = claim(&studio, &pid);
+        assert_eq!(j.prompt, combo.prompt);
+        assert_eq!(j.portrait_crop, expected_crop);
+        studio.fail(&pid, &j.id, "GPU_OOM", false).unwrap();
+        let reduced = studio.reduced_job(&pid, &j.id, 768, 768).unwrap();
+        assert_eq!(reduced.reference_id.as_deref(), Some(reference.id.as_str()));
+        assert_eq!(reduced.prompt, j.prompt);
+        assert_eq!(reduced.portrait_crop, expected_crop);
+        assert_eq!(reduced.view, j.view);
+    }
 }
 
 // Exercise durable recipe and review logic using an engine stub. The real engine

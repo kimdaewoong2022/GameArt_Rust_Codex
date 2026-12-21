@@ -12,21 +12,36 @@ SELECT j.id, j.batch_id, r.version, r.kind, r.mode, j.view, j.seed_text, j.promp
        coalesce(m.cancel_requested,0),m.progress_json,coalesce(m.timings_json,'{}'),d.original_id,
        (SELECT json_extract(v.input_json,'$.status') FROM reviews v WHERE v.asset_id=a.id ORDER BY v.rowid DESC LIMIT 1),
        json_extract(r.batch_json,'$.prompt'),l.parent_job_id,l.revision_of,
-       coalesce(json_extract(r.batch_json,'$.locks'),'{}'),coalesce(json_extract(r.batch_json,'$.scene'),'{}')
+       coalesce(json_extract(r.batch_json,'$.locks'),'{}'),coalesce(json_extract(r.batch_json,'$.scene'),'{}'),
+       trash.trashed_at,json_extract(r.batch_json,'$.portraitCrop'),
+       coalesce(json_extract(r.batch_json,'$.mirrorRear'),0)
 FROM jobs j JOIN recipes r ON r.batch_id=j.batch_id LEFT JOIN assets a ON a.job_id=j.id
 LEFT JOIN attempts t ON t.job_id=j.id AND t.attempt_no=j.attempt AND j.state!='queued'
 LEFT JOIN attempt_metrics m ON m.attempt_id=t.id
 LEFT JOIN reductions d ON d.job_id=j.id
-LEFT JOIN lineage l ON l.batch_id=j.batch_id";
+LEFT JOIN lineage l ON l.batch_id=j.batch_id
+LEFT JOIN trashed_assets trash ON trash.job_id=j.id";
 
 fn read_job(row: &Row<'_>) -> Result<Job> {
+    let view: String = row.get(5)?;
+    let mirror_rear = crate::is_rear_view(&view) && row.get::<_, bool>(30)?;
+    let portrait_crop = if crate::is_portrait_view(&view) {
+        row.get::<_, Option<String>>(29)?
+            .as_deref()
+            .map(serde_json::from_str)
+            .transpose()?
+    } else {
+        None
+    };
     Ok(Job {
         id: row.get(0)?,
         batch_id: row.get(1)?,
         version: row.get(2)?,
         kind: row.get(3)?,
         mode: row.get(4)?,
-        view: row.get(5)?,
+        view,
+        mirror_rear,
+        portrait_crop,
         seed: row.get(6)?,
         prompt: row.get(7)?,
         width: row.get(8)?,
@@ -52,6 +67,7 @@ fn read_job(row: &Row<'_>) -> Result<Job> {
         revision_of: row.get(25)?,
         locks: serde_json::from_str(&row.get::<_, String>(26)?)?,
         scene: serde_json::from_str(&row.get::<_, String>(27)?)?,
+        trashed_at: row.get(28)?,
         output: row
             .get::<_, Option<String>>(15)?
             .as_deref()
@@ -356,6 +372,9 @@ impl Studio {
                 "cancelled"
             }
             ("failed", Event::Retry) => {
+                if let Some(source) = &job.revision_of {
+                    crate::trash::ensure_visible(&tx, source)?;
+                }
                 if real {
                     crate::rights::check_planning(&tx, &job.trend_ids)?;
                 }
@@ -474,7 +493,10 @@ impl Studio {
             }
             tx.commit()?;
         }
-        let mut stmt = conn.prepare("SELECT id FROM jobs WHERE state='succeeded'")?;
+        let mut stmt = conn.prepare(
+            "SELECT id FROM jobs WHERE state='succeeded'
+            AND NOT EXISTS (SELECT 1 FROM trashed_assets t WHERE t.job_id=jobs.id)",
+        )?;
         let ids = stmt
             .query_map([], |row| row.get::<_, String>(0))?
             .collect::<rusqlite::Result<Vec<_>>>()?;

@@ -133,6 +133,10 @@ pub fn export_png(
         "최종 검수에서 채택된 원본만 출력할 수 있습니다."
     );
     let job = studio.job(pid, jid)?;
+    ensure!(
+        job.trashed_at.is_none(),
+        "휴지통에 있는 이미지는 복원 후 출력하세요."
+    );
     let bytes = checked(studio, pid, &job)?;
     let image = decode(&bytes, &job)?;
     let mut clean = Cursor::new(Vec::new());
@@ -176,6 +180,10 @@ pub fn export_png(
         serde_json::to_vec_pretty(&log)?,
     )?;
     studio.with_publication_lock(pid, || -> Result<()> {
+        ensure!(
+            studio.job(pid, jid)?.trashed_at.is_none(),
+            "휴지통에 있는 이미지는 복원 후 출력하세요."
+        );
         ensure!(
             serde_json::to_value(studio.reviews(pid, jid)?)? == log["reviewHistory"],
             "검수 내용이 변경되었습니다. 다시 확인하세요."

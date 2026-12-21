@@ -59,6 +59,9 @@ pub(super) fn confirmed(conn: &Connection, rid: &str) -> Result<Reference> {
     if !reference.rights_confirmed {
         return Err(RIGHTS);
     }
+    if let Some(parent) = &reference.parent_job_id {
+        crate::trash::ensure_visible(conn, parent)?;
+    }
     Ok(reference)
 }
 
@@ -89,7 +92,10 @@ impl Studio {
 
     pub fn derive_reference(&self, pid: &str, jid: &str) -> Result<Reference> {
         let j = self.job(pid, jid)?;
-        if j.state != "succeeded" || j.latest_review_status.as_deref() != Some("approved") {
+        if j.state != "succeeded"
+            || j.trashed_at.is_some()
+            || j.latest_review_status.as_deref() != Some("approved")
+        {
             return Err(Error::Invalid(
                 "채택된 결과만 기준본으로 등록할 수 있습니다.",
             ));
@@ -166,6 +172,7 @@ impl Studio {
         if let Some(jid) = parent {
             let current = crate::queue::job(&tx, jid)?;
             if current.state != "succeeded"
+                || current.trashed_at.is_some()
                 || current.latest_review_status.as_deref() != Some("approved")
                 || current.output.as_ref().map(|o| o.sha256.as_str()) != Some(sha256)
             {
@@ -215,7 +222,9 @@ impl Studio {
     pub fn references(&self, pid: &str) -> Result<Vec<Reference>> {
         let conn = self.connection(pid)?;
         let mut stmt = conn.prepare(&format!(
-            "{SELECT} WHERE rights_confirmed=1 ORDER BY rowid DESC"
+            "{SELECT} WHERE rights_confirmed=1 AND NOT EXISTS (
+                SELECT 1 FROM reference_origins o JOIN trashed_assets t ON t.job_id=o.parent_job_id
+                WHERE o.reference_id=reference_images.id) ORDER BY rowid DESC"
         ))?;
         Ok(stmt
             .query_map([], read_reference)?

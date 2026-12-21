@@ -72,9 +72,42 @@ pub struct Reference {
     pub parent_job_id: Option<String>,
 }
 
+/// Square in the original, orientation-normalized reference (pixel coordinates).
+#[derive(Clone, Copy, Debug, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
+pub struct PortraitCrop {
+    pub x: u32,
+    pub y: u32,
+    pub size: u32,
+}
+
+impl PortraitCrop {
+    pub fn fits(self, width: u32, height: u32) -> bool {
+        (64..=width.min(height)).contains(&self.size)
+            && self.x <= width - self.size
+            && self.y <= height - self.size
+    }
+}
+
+pub fn is_portrait_view(view: &str) -> bool {
+    matches!(
+        view.trim(),
+        "Head and shoulders portrait, a neutral expression."
+            | "Head and shoulders portrait with a gentle smile."
+            | "Head and shoulders portrait with a surprised expression."
+            | "Head and shoulders portrait with a serious frown."
+    )
+}
+
+pub fn is_rear_view(view: &str) -> bool {
+    view.trim() == "Full-body rear view, facing away from the viewer."
+}
+
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct Batch {
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub mirror_rear: bool,
     pub batch_id: String,
     pub version: u32,
     pub kind: String,
@@ -83,6 +116,8 @@ pub struct Batch {
     pub width: u32,
     pub height: u32,
     pub views: Vec<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub portrait_crop: Option<PortraitCrop>,
     pub seeds: Vec<String>,
     pub excluded: Vec<u32>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -165,6 +200,25 @@ pub(super) fn preview_with_feedback(
         }
     }
     let base = crate::lineage::prompt(batch, feedback)?;
+    if batch.mirror_rear
+        && (batch.reference_id.is_none()
+            || batch.kind != "character"
+            || !batch.views.iter().any(|v| is_rear_view(v)))
+    {
+        return Err(Error::Invalid(
+            "후면 좌우 보정은 참조 이미지가 있는 캐릭터 후면에만 사용하세요.",
+        ));
+    }
+    if let Some(crop) = batch.portrait_crop
+        && (batch.reference_id.is_none()
+            || batch.kind != "character"
+            || !batch.views.iter().any(|v| is_portrait_view(v))
+            || !crop.fits(crate::MAX_REFERENCE_AXIS, crate::MAX_REFERENCE_AXIS))
+    {
+        return Err(Error::Invalid(
+            "얼굴 참조 영역은 참조 이미지가 있는 캐릭터 초상화와 표정에만 사용하세요.",
+        ));
+    }
     let mut result = Vec::with_capacity(count);
     let mut views = HashSet::new();
     for view in batch.views.iter().map(|s| s.trim()) {
@@ -173,11 +227,7 @@ pub(super) fn preview_with_feedback(
                 "변형 문구는 중복 없이 300자 이내로 입력하세요.",
             ));
         }
-        let prompt = if view.is_empty() {
-            base.clone()
-        } else {
-            format!("{base} {view}")
-        };
+        let prompt = crate::character::compose(batch, view, &base, feedback)?;
         if base.is_empty() || prompt.chars().count() > 4000 {
             return Err(Error::Invalid(
                 "변형 문구를 포함해 1~4,000자로 프롬프트를 입력하세요.",
@@ -237,6 +287,10 @@ pub struct Progress {
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Job {
+    #[serde(default)]
+    pub mirror_rear: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub portrait_crop: Option<PortraitCrop>,
     pub id: String,
     pub batch_id: String,
     pub version: u32,
@@ -263,6 +317,8 @@ pub struct Job {
     pub reduced_from: Option<String>,
     #[serde(default)]
     pub latest_review_status: Option<String>,
+    #[serde(default)]
+    pub trashed_at: Option<u64>,
     #[serde(default)]
     pub trend_ids: Vec<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]

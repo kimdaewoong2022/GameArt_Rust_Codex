@@ -28,6 +28,8 @@ export interface Reference {
   height: number;
 }
 export interface Batch {
+  portraitCrop?: { x: number; y: number; size: number } | null;
+  mirrorRear?: boolean;
   batchId: string;
   version: number;
   kind: Kind;
@@ -99,6 +101,7 @@ export interface Job extends Omit<Batch, "views" | "seeds" | "excluded"> {
   timings?: Record<string, number>;
   reducedFrom?: string | null;
   latestReviewStatus?: ReviewInput["status"] | null;
+  trashedAt?: number | null;
 }
 export interface Snapshot {
   project: Project;
@@ -192,6 +195,8 @@ export const api = {
     invoke<Snapshot>("reduced_job", { projectId, jobId, width, height }),
   retry: (projectId: string, jobId: string) => invoke<Snapshot>("retry_job", { projectId, jobId }),
   image: (projectId: string, jobId: string) => invoke<string>("image_data", { projectId, jobId }),
+  trash: (projectId: string, jobId: string) => invoke<Snapshot>("trash_asset", { projectId, jobId }),
+  restoreAsset: (projectId: string, jobId: string) => invoke<Snapshot>("restore_asset", { projectId, jobId }),
   reviews: (projectId: string, jobId: string) => invoke<Review[]>("reviews", { projectId, jobId }),
   review: (projectId: string, jobId: string, input: ReviewInput) =>
     invoke<Review[]>("review_asset", { projectId, jobId, input }),

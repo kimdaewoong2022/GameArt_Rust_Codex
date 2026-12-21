@@ -1,7 +1,8 @@
 import { useEffect, useRef, useState } from "react";
-import { ArrowRight, CircleX, FileImage, Images, ListVideo, Pause, Play, RotateCw, ScanEye, Undo2 } from "lucide-react";
+import { ArrowRight, CircleX, FileImage, Images, ListVideo, Pause, Play, RotateCw, ScanEye, Trash2, Undo2 } from "lucide-react";
 import { api, type Job, type Snapshot } from "./api";
-import { jobName, pending, successful, timestamp } from "./plan";
+import { isTrashed, jobName, pending, successful, timestamp } from "./plan";
+import { AssetAction, type MoveAsset } from "./AssetAction";
 import { JobProgress, Reduce, Resolve, timings } from "./JobControls";
 
 const states: Record<string, string> = {
@@ -68,7 +69,7 @@ export function Queue({ snapshot, busy, open, reuse, workshop, perform }: QueueP
               </div>
               <div><code>{job.seed}</code><small>{timestamp(job.createdAt)} · 시도 {job.attempt}</small></div>
               <span className={`tag ${attention(job) ? "warn" : successful(job) ? "ok" : pending(job) ? "accent" : ""}`}>
-                {states[job.state] ?? job.state}
+                {isTrashed(job) ? "휴지통" : states[job.state] ?? job.state}
               </span>
               <div className="actions">
                 {job.state === "queued" && <button className="outline" disabled={busy}
@@ -80,7 +81,7 @@ export function Queue({ snapshot, busy, open, reuse, workshop, perform }: QueueP
                 {job.state === "failed" && <button className="outline" disabled={busy}
                   onClick={() => perform(() => api.retry(id, job.id))}><RotateCw />재시도</button>}
                 {successful(job) && <button className="outline" onClick={() => open(job)}><ScanEye />검수</button>}
-                {!verify && <button onClick={() => reuse(job)} className="icon" title="설정 불러오기" aria-label="설정 불러오기">
+                {!verify && !isTrashed(job) && <button onClick={() => reuse(job)} className="icon" title="설정 불러오기" aria-label="설정 불러오기">
                   <Undo2 /></button>}
               </div>
             </div>
@@ -99,15 +100,17 @@ export function Queue({ snapshot, busy, open, reuse, workshop, perform }: QueueP
   </section>;
 }
 
-function Thumbnail({ projectId, job, open }: {
-  projectId: string; job: Job; open: () => void;
+function Thumbnail({ projectId, job, open, move }: {
+  projectId: string; job: Job; open: () => void; move: MoveAsset;
 }) {
   const ref = useRef<HTMLButtonElement>(null);
   const [visible, setVisible] = useState(false);
   const [src, setSrc] = useState("");
   const [error, setError] = useState("");
   const review = job.latestReviewStatus ? decisions[job.latestReviewStatus] : "미검수";
+  const trashed = isTrashed(job);
   useEffect(() => {
+    if (typeof IntersectionObserver === "undefined") { setVisible(true); return; }
     const observer = new IntersectionObserver(entries => setVisible(entries[0].isIntersecting), { rootMargin: "250px" });
     observer.observe(ref.current!);
     return () => observer.disconnect();
@@ -118,19 +121,39 @@ function Thumbnail({ projectId, job, open }: {
     api.image(projectId, job.id).then(url => { if (current) setSrc(url); }).catch(e => { if (current) setError(String(e)); });
     return () => { current = false; };
   }, [projectId, job.id, visible]);
-  return <button className="panel tile" onClick={open} ref={ref}>
-    <div className="tile-image">{src ? <img src={src} alt={jobName(job)} /> : <FileImage />}</div>
-    <div className="row">
-      <div><strong>{jobName(job)}</strong><small>시드 {job.seed} · v{job.version}</small></div>
-      <span className={`tag ${review === "채택" ? "ok" : ""}`}>{review}</span>
-    </div>
-    {error && <p className="danger">{error}</p>}
-  </button>;
+  return <article className={`asset-card panel ${trashed ? "in-trash" : ""}`}>
+    <button className="tile" onClick={open} ref={ref}
+      aria-label={`${jobName(job)} 시드 ${job.seed} ${trashed ? "보관 정보" : "검수"}`}>
+      <div className="tile-image">{src ? <img src={src} alt={jobName(job)} /> : <FileImage />}</div>
+      {error && <p className="danger">{error}</p>}
+      <div className="row">
+        <div><strong>{jobName(job)}</strong>
+          <small>{trashed ? timestamp(job.trashedAt!) + " 이동" : `시드 ${job.seed} · v${job.version}`}</small>
+        </div>
+        {!trashed && <span className={`tag ${review === "채택" ? "ok" : ""}`}>{review}</span>}
+      </div>
+    </button>
+    <AssetAction compact job={job} move={move} src={src} />
+  </article>;
 }
 
-export function Gallery({ snapshot, open, workshop }: ResultProps) {
-  const jobs = snapshot.jobs.filter(successful).sort((a, b) => b.createdAt - a.createdAt);
-  return !jobs.length ? <Empty gallery workshop={workshop} /> :
-    <div className="gallery">{jobs.map(job => <Thumbnail key={job.id} job={job}
-      open={() => open(job)} projectId={snapshot.project.id} />)}</div>;
+export function Gallery({ snapshot, open, workshop, move }: ResultProps & { move: MoveAsset }) {
+  const [trash, showTrash] = useState(false);
+  const live = snapshot.jobs.filter(successful).sort((a, b) => b.createdAt - a.createdAt);
+  const removed = snapshot.jobs.filter(isTrashed).sort((a, b) => b.trashedAt! - a.trashedAt!);
+  const jobs = trash ? removed : live;
+  return <div className="stack">
+    <div className="row gallery-tabs">
+      <div className="segmented">
+        <button aria-pressed={!trash} onClick={() => showTrash(false)} data-gallery="active"><Images />검수 목록 {live.length}</button>
+        <button aria-pressed={trash} onClick={() => showTrash(true)} data-gallery="trash"><Trash2 />휴지통 {removed.length}</button>
+      </div>
+      {trash && <p>원본과 검수 이력을 보관합니다. 복원 후 다시 사용할 수 있습니다.</p>}
+    </div>
+    {jobs.length > 0 ? <div className="gallery">{jobs.map(job => <Thumbnail key={job.id} job={job} move={move}
+      open={() => open(job)} projectId={snapshot.project.id} />)}</div> : trash ?
+      <div className="panel placeholder empty"><Trash2 /><h2>휴지통이 비어 있습니다</h2>
+        <button className="outline" onClick={() => showTrash(false)}>검수 목록으로 돌아가기</button></div> :
+      <Empty gallery workshop={workshop} />}
+  </div>;
 }

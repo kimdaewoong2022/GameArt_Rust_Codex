@@ -41,6 +41,9 @@ impl Studio {
         // The worker has already checked the bytes before upload. Recheck the latest
         // authorization in the same local transaction that records the POST identity.
         crate::rights::check_planning(&tx, &j.trend_ids)?;
+        if let Some(source) = &j.revision_of {
+            crate::trash::ensure_visible(&tx, source)?;
+        }
         if let Some(rid) = &j.reference_id {
             self.checked_reference(&tx, pid, rid)?;
         }
@@ -192,6 +195,8 @@ impl Studio {
                 batch_id: batch_id.clone(),
                 width,
                 height,
+                portrait_crop: j.portrait_crop,
+                mirror_rear: j.mirror_rear,
                 views: vec![j.view],
                 seeds: vec![j.seed],
                 excluded: Vec::new(),

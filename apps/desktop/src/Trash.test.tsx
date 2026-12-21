@@ -1,0 +1,143 @@
+import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { api, type Job, type Project, type Snapshot } from "./api";
+import { expressionViews, rearView, successful } from "./plan";
+import App from "./App";
+
+const project: Project = {
+  id: "studio", version: 1, name: "항구", genre: "", aspect: "16:9",
+  style: { palette: "", lighting: "", detail: "", exclusions: "", line: "" },
+};
+const asset: Job = {
+  id: "original", batchId: "batch", version: 1, kind: "background", seed: "27", view: "", mode: "real",
+  width: 1280, height: 720, prompt: "A coastal village.", latestReviewStatus: "approved", state: "succeeded",
+  sequence: 4, attempt: 1, createdAt: 200, error: null, output: {
+    width: 1280, height: 720, sha256: "png", graphHash: "graph", modelHash: "model", serverVersion: "local", elapsedMs: 10,
+  },
+};
+const settings = { modelDir: "", comfyPort: 8188, lmPort: 1234 };
+const click = (name: string | RegExp) => fireEvent.click(screen.getByRole("button", { name }));
+const findButton = (name: string | RegExp) => screen.findByRole("button", { name });
+
+let snapshot: Snapshot;
+beforeEach(() => {
+  snapshot = { project, paused: false, jobs: [asset] };
+  vi.stubGlobal("__TAURI_INTERNALS__", {});
+  vi.stubGlobal("localStorage", { getItem: () => null, setItem: vi.fn() });
+  vi.spyOn(api, "projects").mockResolvedValue([project]);
+  vi.spyOn(api, "snapshot").mockImplementation(async () => snapshot);
+  vi.spyOn(api, "references").mockResolvedValue([]);
+  vi.spyOn(api, "settings").mockResolvedValue(settings);
+  vi.spyOn(api, "diagnose").mockResolvedValue({ settings, ready: true, editReady: true, status: "READY", checks: [] });
+  vi.spyOn(api, "image").mockResolvedValue("data:image/png;base64,TEST");
+  vi.spyOn(api, "reviews").mockResolvedValue([{ status: "approved", actor: "팀", notes: "채택 기록", createdAt: 120, checklist: [] }]);
+  vi.spyOn(api, "rights").mockResolvedValue({ sources: [], blockers: [] });
+  vi.spyOn(api, "trash").mockImplementation(async () => {
+    snapshot = { ...snapshot, jobs: [{ ...asset, trashedAt: 900 }] };
+    return snapshot;
+  });
+  vi.spyOn(api, "restoreAsset").mockImplementation(async () => {
+    snapshot = { ...snapshot, jobs: [asset] };
+    return snapshot;
+  });
+});
+afterEach(() => { cleanup(); vi.restoreAllMocks(); vi.unstubAllGlobals(); });
+
+it.each([
+  { name: "표정 참조 영역", view: expressionViews[0], options: { portraitCrop: { x: 256, y: 270, size: 320 } } },
+  { name: "후면용 좌우 반전 참조", view: rearView, options: { mirrorRear: true } },
+])("shows $name in the viewer, overlays it, and switches back to the original", async ({ name, view, options }) => {
+  vi.spyOn(api, "referenceImage").mockResolvedValue("data:image/png;base64,REFERENCE");
+  snapshot.jobs = [{ ...asset, kind: "character", referenceId: "ref", view, ...options }];
+  render(<App />);
+  fireEvent.click(await findButton(/이미지 검수/));
+  click(/시드 27 검수/);
+  const guide = await screen.findByRole("img", { name });
+  expect(api.referenceImage).toHaveBeenCalledWith(project.id, "ref");
+  if (view === rearView) expect(guide.style.transform).toBe("scaleX(-1)");
+  else expect(guide.getAttribute("width")).toBe("320");
+  fireEvent.click(screen.getByRole("checkbox", { name: "겹쳐 보기" }));
+  expect(guide.style.opacity).toBe("0.5");
+  fireEvent.change(screen.getByLabelText("비교할 이미지"), { target: { value: "reference" } });
+  const original = screen.getByRole("img", { name: "참조 이미지" });
+  expect(original.style.transform).toBe("");
+  expect(original.getAttribute("src")).toBe("data:image/png;base64,REFERENCE");
+});
+
+it("requires confirmation on gallery cards, reports blocked deletion, and preserves the original on error", async () => {
+  vi.mocked(api.trash).mockRejectedValue("파생 작업에서 사용 중인 기준본입니다.");
+  render(<App />);
+  fireEvent.click(await findButton(/이미지 검수/));
+  click(/시드 27 삭제/);
+  click("취소");
+  expect(api.trash).not.toHaveBeenCalled();
+  click(/시드 27 삭제/);
+  click("휴지통으로 이동");
+  expect(await screen.findByRole("alert")).toHaveProperty("textContent", "파생 작업에서 사용 중인 기준본입니다.");
+  click("취소");
+  expect(screen.getByText("검수 목록 1")).toBeTruthy();
+  expect(screen.getByText("휴지통 0")).toBeTruthy();
+});
+
+it("deletes from review detail, opens a read-only trash preview, restores and keeps review history", async () => {
+  render(<App />);
+  fireEvent.click(await findButton(/이미지 검수/));
+  click(/시드 27 검수/);
+  await screen.findByText("채택 기록");
+  click("삭제");
+  const confirm = screen.getByRole("button", { name: "휴지통으로 이동" });
+  fireEvent.click(confirm); fireEvent.click(confirm);
+  await screen.findByText("이미지를 휴지통으로 옮겼습니다.");
+  expect(api.trash).toHaveBeenCalledTimes(1);
+  expect(api.trash).toHaveBeenCalledWith(project.id, asset.id);
+  expect(screen.queryByRole("dialog")).toBeNull();
+  click("휴지통 1");
+  click(/시드 27 보관 정보/);
+  await screen.findByAltText("휴지통 이미지");
+  expect(screen.queryByRole("button", { name: "시안 출력" })).toBeNull();
+  expect(screen.queryByRole("button", { name: "검수 기록 저장" })).toBeNull();
+  expect(api.reviews).toHaveBeenCalledTimes(1);
+  click("복원");
+  expect(api.restoreAsset).not.toHaveBeenCalled();
+  click("이미지 복원");
+  await screen.findByText("검수 목록으로 복원했습니다.");
+  expect(api.restoreAsset).toHaveBeenCalledWith(project.id, asset.id);
+  click("검수 목록 1");
+  click(/시드 27 검수/);
+  expect(await screen.findByText("채택 기록")).toBeTruthy();
+});
+
+it("hides trashed results from comparison, queue reuse and delivery, and supports card restoration", async () => {
+  const removed = { ...asset, id: "trash", trashedAt: 0, seed: "999" };
+  snapshot = { ...snapshot, jobs: [asset, removed] };
+  expect(successful(removed)).toBe(false);
+  vi.mocked(api.restoreAsset).mockResolvedValue({ ...snapshot, jobs: [asset, { ...removed, trashedAt: null }] });
+  render(<App />);
+  fireEvent.click(await findButton(/작업 대기열/));
+  expect(screen.getAllByRole("button", { name: "설정 불러오기" })).toHaveLength(1);
+  click("검수");
+  await screen.findByText("채택 기록");
+  expect((screen.getByLabelText("비교할 이미지") as HTMLSelectElement).options).toHaveLength(1);
+  click("닫기");
+  click("게임용 납품");
+  expect(screen.getByText("채택본 1개")).toBeTruthy();
+  click(/이미지 검수/);
+  click("휴지통 1");
+  click(/시드 999 복원/);
+  click("이미지 복원");
+  await screen.findByText("검수 목록 2");
+  expect(api.restoreAsset).toHaveBeenCalledWith(project.id, removed.id);
+});
+
+it("clears stale delivery selection when an approved asset moves to trash", async () => {
+  render(<App />);
+  fireEvent.click(await findButton("게임용 납품"));
+  click("전체 선택");
+  await screen.findByText(/등록된 권리 검토/);
+  click("검수·권리 기록");
+  await screen.findByText("채택 기록");
+  click("삭제"); click("휴지통으로 이동");
+  await waitFor(() => expect(screen.getByText("0 / 0 준비 완료")).toBeTruthy());
+  expect(screen.queryByText("검수·권리 기록")).toBeNull();
+  expect((screen.getByRole("button", { name: "납품 ZIP 만들기" }) as HTMLButtonElement).disabled).toBe(true);
+});

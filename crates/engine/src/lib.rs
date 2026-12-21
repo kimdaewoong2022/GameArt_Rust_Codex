@@ -17,7 +17,7 @@ use comfy::{Local, Run};
 use diagnostics::Verified;
 pub use diagnostics::{Diagnosis, Settings};
 use gameart_studio::{Batch, Job, Output, Studio};
-pub use graph::{edit_graph_hash, graph_hash};
+pub use graph::{edit_graph_hash, graph_hash, graph_hash_for_job};
 pub use media::{Proof, export_png, image_data};
 pub use reference::{import_reference, reference_image};
 use std::{
@@ -209,8 +209,7 @@ impl Engine {
         if existing.is_none() && run.cancelling()? {
             return run.cancelled(false);
         }
-        let edit = job.reference_id.is_some();
-        let version = client.preflight(edit)?;
+        let version = client.preflight(job)?;
         let (prompt_id, events) = if let Some(id) = existing {
             // A restarted worker never replaces an existing ComfyUI session or resends the prompt.
             run.time("reconnect", resumed.elapsed())?;
@@ -224,7 +223,11 @@ impl Engine {
             let reference = job
                 .reference_id
                 .as_deref()
-                .map(|rid| reference::checked(&self.studio, pid, rid).map(|(_, bytes)| bytes))
+                .map(|rid| -> Result<_> {
+                    let (source, bytes) = reference::checked(&self.studio, pid, rid)?;
+                    graph::validate_transform(job, source.width, source.height)?;
+                    Ok(bytes)
+                })
                 .transpose()?;
             let events = run.connect();
             let Some(id) = client.submit(&run, reference, unknown)? else {
@@ -267,11 +270,7 @@ impl Engine {
             height: job.height,
             sha256,
             model_hash: WEIGHTS[0].sha.into(),
-            graph_hash: if edit {
-                edit_graph_hash()
-            } else {
-                graph_hash()
-            },
+            graph_hash: graph_hash_for_job(job),
             server_version: version,
             elapsed_ms: comfy::now_ms().saturating_sub(self.studio.attempt_started(pid, jid)?),
         };

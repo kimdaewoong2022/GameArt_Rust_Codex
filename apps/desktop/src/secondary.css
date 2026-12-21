@@ -59,9 +59,9 @@
 .comparison select { max-width: min(370px, 65%); }
 .viewport { overflow: auto; }
 .sheet { display: flex; gap: 2px; }
-.sheet img { object-fit: contain; flex: 1; height: 100%; width: 100%; }
+.sheet img, .sheet canvas { object-fit: contain; flex: 1; min-width: 0; height: 100%; width: 100%; }
 .sheet.layered { display: grid; grid-template-columns: 1fr; grid-template-rows: minmax(0, 1fr); }
-.layered img { grid-area: 1 / 1; }
+.layered img, .layered canvas { grid-area: 1 / 1; }
 .viewer .stack { gap: 13px; }
 .viewer .form-grid { row-gap: 10px; }
 .viewer aside .segmented button { padding: 7px 0; }

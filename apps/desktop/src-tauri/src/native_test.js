@@ -44,6 +44,19 @@ window.addEventListener("DOMContentLoaded", async () => {
     (await wait("rights", () => query('[role=dialog] input[type=checkbox]:enabled'))).click();
     await click("등록하고 사용");
     await wait("reference saved", () => query('[alt="선택한 참조 이미지"]')?.naturalWidth === 512);
+    await click("표정 3종");
+    const crop = await wait("portrait control", () => query(".portrait-frame input[type=checkbox]:enabled"));
+    if (!crop.checked) crop.click();
+    await wait("portrait preview", () => query(".portrait-preview svg[role=img]"));
+    await click("3면도 선택");
+    await wait("rear view mirror", () => query(".turnaround-note input:checked") && !query(".portrait-preview"));
+    for (const active of document.querySelectorAll(".choices button[aria-pressed=true]")) {
+      active.click();
+      await wait("clear preset", () => active.getAttribute("aria-pressed") === "false");
+    }
+    await click("기본");
+    await wait("single reference", () => queryAllActive() === 1 && !query(".turnaround-note"));
+    function queryAllActive() { return document.querySelectorAll(".choices button[aria-pressed=true]").length; }
     fill(query("#prompt"), "A silver lighthouse at dawn. Keep the horizon and colors, illustrated gouache.");
     if (gpu) {
       await click("실제 생성");
@@ -66,6 +79,22 @@ window.addEventListener("DOMContentLoaded", async () => {
     if (gpu) {
       await click("이미지 검수");
       await wait("gallery", () => query(".tile img")?.naturalWidth > 0);
+      const original = query(".tile img").src;
+      query(".tile").click();
+      (await wait("delete action", () => query('.viewer [data-action="trash"]'))).click();
+      (await wait("confirm trash", () => query('.asset-confirm [data-action="confirm"]'))).click();
+      const trash = await wait("moved to trash", () => !query(".viewer") && !query(".tile") &&
+        query('[data-gallery="trash"]')?.textContent.includes("1") && query('[data-gallery="trash"]'));
+      trash.click();
+      await wait("trash preview", () => query(".in-trash .tile img")?.naturalWidth > 0);
+      query(".in-trash .tile").click();
+      const restore = await wait("read-only trash detail", () => query('.trash-detail [data-action="restore"]'));
+      if (query(".trash-detail form")) throw new Error("editable trash");
+      restore.click();
+      (await wait("confirm restore", () => query('.asset-confirm [data-action="confirm"]'))).click();
+      (await wait("trash cleared", () => !query(".viewer") && !query(".tile") &&
+        query('[data-gallery="active"]')?.textContent.includes("1") && query('[data-gallery="active"]'))).click();
+      await wait("restored original", () => query(".tile img")?.naturalWidth > 0 && query(".tile img").src === original);
     }
     await click("백업·복원");
     await click("현재 프로젝트 백업");

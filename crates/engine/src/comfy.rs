@@ -89,14 +89,10 @@ impl Local {
         Ok((version.to_owned(), self.read("/object_info")?))
     }
 
-    pub fn preflight(&self, edit: bool) -> Result<String> {
+    pub fn preflight(&self, job: &Job) -> Result<String> {
         let (version, nodes) = self.server_info()?;
-        let check = if edit {
-            graph::check_edit_nodes
-        } else {
-            graph::check_nodes
-        };
-        check(&nodes, &version).map_err(|e| anyhow::anyhow!("GRAPH_INCOMPATIBLE · {e}"))?;
+        graph::check_job_nodes(job, &nodes, &version)
+            .map_err(|e| anyhow::anyhow!("GRAPH_INCOMPATIBLE · {e}"))?;
         Ok(version)
     }
 

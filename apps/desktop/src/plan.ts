@@ -10,6 +10,7 @@ export const variants = {
     ["초상화", "Head and shoulders portrait, a neutral expression."],
     ["미소", "Head and shoulders portrait with a gentle smile."],
     ["놀람", "Head and shoulders portrait with a surprised expression."],
+    ["찡그림", "Head and shoulders portrait with a serious frown."],
     ["걷기", "Full body, dynamic walking pose, mid-stride."],
     ["달리기", "Full body, running pose with natural balance."],
   ],
@@ -23,12 +24,15 @@ export const variants = {
     ["비", "Rain with wet surfaces and soft reflections."],
   ],
 };
+export const rearView = variants.character[3][1];
+export const expressionViews = variants.character.slice(5, 8).map(([, view]) => view);
+export const isPortraitView = (value: string) => variants.character[4][1] === value || expressionViews.includes(value);
 export const samples: Record<Kind, string> = {
   character: "A young adult lighthouse keeper with silver hair, a moss green coat and a brass lantern filled with glowing seeds on the left hip. Stylized hand-painted game character, plain ivory background, centered composition, generous space around the figure.",
   background: "A small coastal village beneath a green-roofed lighthouse. Windblown pines in the foreground, terracotta roofs in the middle distance, layered cliffs along the horizon. Hand-painted side-scrolling game scenery, a clear walking path across the lower quarter.",
 };
 export const editSamples: Record<Kind, string> = {
-  character: "Keep the same character, face, hairstyle, clothing and proportions. Add a small silver compass to the character's right hand.",
+  character: "Keep the exact same character, face, hairstyle, outfit, colors and equipment attachment points. Preserve the original illustration style.",
   background: "Keep the same camera angle, horizon, landmarks and paths. Change the lighting to moonlight with a few warm lights in the distance.",
 };
 const styleLabels: Record<keyof Style, string> = {
@@ -64,6 +68,8 @@ export function reuseDraft(job: Job): Draft {
     batchId: crypto.randomUUID(), kind, width, height, version, mode, seed, count: 1, excluded: [],
     referenceId: job.referenceId, trendIds: job.trendIds, locks: job.locks, scene: job.scene,
     parentJobId: job.parentJobId, revisionOf: job.revisionOf,
+    portraitCrop: isPortraitView(view) ? job.portraitCrop ?? null : undefined,
+    mirrorRear: view === rearView ? !!job.mirrorRear : undefined,
     views: [job.basePrompt || hasSuffix ? view : ""],
     prompt: job.basePrompt || (hasSuffix ? prompt.slice(0, -suffix.length) : prompt),
   };
@@ -72,16 +78,22 @@ export function deriveDraft(job: Job, reference?: Reference): Draft {
   const draft = reuseDraft(job);
   if (!reference) return { ...draft, revisionOf: job.id };
   return { ...draft, referenceId: reference.id, parentJobId: job.id, revisionOf: undefined,
+    portraitCrop: undefined, mirrorRear: undefined,
     prompt: "", views: [""], seed: randomSeed(), trendIds: [] };
 }
 export function updateReference(draft: Draft, previous: Job | undefined, parent: Job | undefined, reference?: Reference) {
   const locks = Object.fromEntries(Object.entries(draft.locks ?? {}).filter(([key]) => !previous?.locks?.[key]));
   const scene = Object.fromEntries(Object.entries(draft.scene ?? {}).filter(([key]) => !parent?.locks?.[key]));
   return { ...draft, referenceId: reference?.id, parentJobId: reference?.parentJobId, revisionOf: undefined,
+    portraitCrop: undefined, mirrorRear: undefined,
     scene: { ...parent?.scene, ...scene }, locks: { ...locks, ...parent?.locks } };
 }
 export function buildBatch(draft: Draft): Batch | string {
   const { seed, count, sourcePrompt: _sourcePrompt, ...batch } = draft;
+  const characterReference = batch.kind === "character" && !!batch.referenceId;
+  if (!characterReference || !batch.views.some(isPortraitView) || !batch.portraitCrop) delete batch.portraitCrop;
+  if (characterReference && batch.views.includes(rearView)) batch.mirrorRear ??= true;
+  else delete batch.mirrorRear;
   if (!batch.prompt.trim()) return batch.referenceId
     ? "참조 이미지에서 유지할 요소와 바꿀 내용을 적어 주세요."
     : "프롬프트를 입력하면 조합을 확인할 수 있습니다.";
@@ -104,7 +116,8 @@ export function buildBatch(draft: Draft): Batch | string {
     seeds: Array.from({ length: count }, (_, i) => String(BigInt(seed) + BigInt(i))) };
 }
 export const pending = (job: Job) => ["queued", "submitting", "submitted", "running", "saving"].includes(job.state);
-export const successful = (job: Job) => job.state === "succeeded" && job.mode === "real" && !!job.output;
+export const isTrashed = (job: Job) => job.trashedAt != null;
+export const successful = (job: Job) => !isTrashed(job) && job.state === "succeeded" && job.mode === "real" && !!job.output;
 export function timestamp(value: number) {
   return new Date(value).toLocaleString("ko-KR", {
     year: "numeric", month: "2-digit", day: "2-digit", hour: "2-digit", minute: "2-digit", hour12: false,

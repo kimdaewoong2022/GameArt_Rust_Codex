@@ -1,6 +1,6 @@
 use crate::weights::hash;
 use anyhow::{Context, Result, ensure};
-use gameart_studio::Job;
+use gameart_studio::{Job, MAX_REFERENCE_AXIS, PortraitCrop, is_rear_view};
 use serde_json::{Value, json};
 use uuid::Uuid;
 
@@ -19,6 +19,68 @@ const EDIT: Workflow = Workflow {
     manifest: include_str!("../../../workflows/edit_v1.manifest.json"),
     output: "9",
 };
+const TRANSFORM: &str = "77";
+const HORIZONTAL: &str = "y-axis: horizontally";
+
+#[derive(Clone, Copy)]
+enum Transform {
+    Portrait(PortraitCrop),
+    MirrorRear,
+}
+
+impl Transform {
+    fn for_job(job: &Job) -> Option<Self> {
+        job.portrait_crop
+            .map(Self::Portrait)
+            .or(job.mirror_rear.then_some(Self::MirrorRear))
+    }
+
+    fn class(self) -> &'static str {
+        match self {
+            Self::Portrait(_) => "ImageCrop",
+            Self::MirrorRear => "ImageFlip",
+        }
+    }
+}
+
+// The reviewed edit workflow stays byte-for-byte unchanged on disk. Only
+// transform the reference upstream of scaling, never the generated pixels.
+fn template(workflow: &Workflow, transform: Option<Transform>) -> Value {
+    let mut graph: Value = serde_json::from_str(workflow.api).expect("embedded workflow JSON");
+    if let Some(transform) = transform {
+        let inputs = match transform {
+            Transform::Portrait(crop) => json!({
+                "image": ["76", 0], "x": crop.x, "y": crop.y,
+                "width": crop.size, "height": crop.size
+            }),
+            Transform::MirrorRear => json!({"image": ["76", 0], "flip_method": HORIZONTAL}),
+        };
+        graph[TRANSFORM] = json!({"class_type":transform.class(), "inputs":inputs});
+        graph["75:80"]["inputs"]["image"] = json!([TRANSFORM, 0]);
+    }
+    graph
+}
+
+// ComfyUI clamps out-of-range coordinates and silently truncates rectangles.
+// A square that would be clipped must never reach the server.
+pub(crate) fn validate_transform(job: &Job, width: u32, height: u32) -> Result<()> {
+    if job.mirror_rear {
+        ensure!(
+            job.kind == "character"
+                && job.reference_id.is_some()
+                && is_rear_view(&job.view)
+                && job.portrait_crop.is_none(),
+            "좌우 반전은 표정용 자르기 없이 캐릭터 후면 참조 이미지에만 적용할 수 있습니다."
+        );
+    }
+    if let Some(crop) = &job.portrait_crop {
+        ensure!(
+            job.kind == "character" && job.reference_id.is_some() && crop.fits(width, height),
+            "표정용 자르기 영역은 캐릭터 참조 이미지 내부의 정사각형이어야 합니다."
+        );
+    }
+    Ok(())
+}
 
 fn workflow(job: &Job) -> &'static Workflow {
     if job.reference_id.is_some() {
@@ -33,6 +95,9 @@ pub(crate) fn output(job: &Job) -> &'static str {
 }
 
 pub(crate) fn node_for(job: &Job, class: &str) -> Option<String> {
+    if Transform::for_job(job).is_some_and(|t| t.class() == class) {
+        return Some(TRANSFORM.into());
+    }
     let manifest: Value = serde_json::from_str(workflow(job).manifest).ok()?;
     manifest["nodes"]
         .as_object()?
@@ -48,17 +113,48 @@ pub fn edit_graph_hash() -> String {
     hash(EDIT.api.as_bytes())
 }
 
+/// The variant pins the transform parameters and its wiring. Keep keys in
+/// canonical order even if a consumer enables serde_json's preserve_order.
+pub fn graph_hash_for_job(job: &Job) -> String {
+    if let Some(transform) = Transform::for_job(job) {
+        let version = match transform {
+            Transform::Portrait(_) => "portrait_v1",
+            Transform::MirrorRear => "rear_mirror_v1",
+        };
+        let mut graph = template(&EDIT, Some(transform));
+        graph.sort_all_objects();
+        hash(format!("{version}\n{graph}").as_bytes())
+    } else {
+        hash(workflow(job).api.as_bytes())
+    }
+}
+
 pub(crate) fn check_nodes(info: &Value, version: &str) -> Result<()> {
-    check(&TEXT, info, version)
+    check(&TEXT, info, version, None)
 }
 
 pub(crate) fn check_edit_nodes(info: &Value, version: &str) -> Result<()> {
-    check(&EDIT, info, version)
+    check(&EDIT, info, version, None)
 }
 
-fn check(workflow: &Workflow, info: &Value, version: &str) -> Result<()> {
-    let api: Value = serde_json::from_str(workflow.api)?;
-    let spec: Value = serde_json::from_str(workflow.manifest)?;
+pub(crate) fn check_job_nodes(job: &Job, info: &Value, version: &str) -> Result<()> {
+    validate_transform(job, MAX_REFERENCE_AXIS, MAX_REFERENCE_AXIS)?;
+    check(workflow(job), info, version, Transform::for_job(job))
+}
+
+fn check(
+    workflow: &Workflow,
+    info: &Value,
+    version: &str,
+    transform: Option<Transform>,
+) -> Result<()> {
+    let api = template(workflow, transform);
+    let mut spec: Value = serde_json::from_str(workflow.manifest)?;
+    if let Some(transform) = transform {
+        let class = transform.class();
+        ensure!(info[class].is_object(), "노드 {class} 누락");
+        spec["nodes"][TRANSFORM] = json!(class);
+    }
     ensure!(
         spec["sha256"] == hash(workflow.api.as_bytes())
             && spec["output"] == workflow.output
@@ -100,6 +196,14 @@ fn check(workflow: &Workflow, info: &Value, version: &str) -> Result<()> {
                     .unwrap();
                 let kind = &info[parent]["output"][link[1].as_u64().unwrap() as usize];
                 !kind.is_null() && kind == &field[0]
+            } else if class == "ImageCrop" {
+                field[0] == "INT"
+                    && value.as_u64().is_some_and(|v| {
+                        field[1]["min"].as_u64().is_none_or(|min| v >= min)
+                            && field[1]["max"].as_u64().is_none_or(|max| v <= max)
+                    })
+            } else if class == "ImageFlip" && !field[0].is_array() && field[0] != "COMBO" {
+                false // A plain string schema cannot confirm a supported axis.
             } else if let Some(options) = field[0]
                 .as_array()
                 .or_else(|| field[1]["options"].as_array())
@@ -131,11 +235,34 @@ pub(crate) fn prefix(job: &Job) -> String {
 }
 
 pub(crate) fn matches_reference(api: &Value, job: &Job) -> bool {
-    job.reference_id.as_ref().is_none_or(|id| {
-        Uuid::try_parse(id).is_ok_and(|v| v.to_string() == *id)
-            && api["76"]["class_type"] == "LoadImage"
-            && api["76"]["inputs"]["image"] == format!("gameart/{id}.png")
-    })
+    if validate_transform(job, MAX_REFERENCE_AXIS, MAX_REFERENCE_AXIS).is_err() {
+        return false;
+    }
+    let Some(id) = &job.reference_id else {
+        return true;
+    };
+    if !Uuid::try_parse(id).is_ok_and(|v| v.to_string() == *id)
+        || api["76"]["class_type"] != "LoadImage"
+        || api["76"]["inputs"]["image"] != format!("gameart/{id}.png")
+    {
+        return false;
+    }
+    let Some(transform) = Transform::for_job(job) else {
+        return api["75:80"]["inputs"]["image"] == json!(["76", 0]) && api.get(TRANSFORM).is_none();
+    };
+    // ComfyUI coerces FLOAT literals and may add runtime metadata. Compare
+    // node classes, all links (including both conditioning branches), and
+    // exact transform inputs when reconciling history or cancelling a prompt.
+    let expected = template(&EDIT, Some(transform));
+    api[TRANSFORM]["inputs"] == expected[TRANSFORM]["inputs"]
+        && expected.as_object().unwrap().iter().all(|(id, node)| {
+            api[id]["class_type"] == node["class_type"]
+                && node["inputs"]
+                    .as_object()
+                    .unwrap()
+                    .iter()
+                    .all(|(key, input)| !input.is_array() || api[id]["inputs"][key] == *input)
+        })
 }
 
 pub(crate) fn build(job: &Job, uploaded: Option<&str>) -> Result<Value> {
@@ -143,9 +270,10 @@ pub(crate) fn build(job: &Job, uploaded: Option<&str>) -> Result<Value> {
         job.reference_id.is_some() == uploaded.is_some(),
         "참조 이미지와 작업 유형이 일치하지 않습니다."
     );
-    let template = workflow(job);
-    let mut graph: Value = serde_json::from_str(template.api)?;
-    let manifest: Value = serde_json::from_str(template.manifest)?;
+    validate_transform(job, MAX_REFERENCE_AXIS, MAX_REFERENCE_AXIS)?;
+    let workflow = workflow(job);
+    let mut graph = template(workflow, Transform::for_job(job));
+    let manifest: Value = serde_json::from_str(workflow.manifest)?;
     let seed = job.seed.parse::<u64>()?;
     ensure!(
         Uuid::try_parse(&job.id)?.to_string() == job.id && job.mode == "real",
@@ -201,6 +329,26 @@ mod tests {
         .unwrap()
     }
 
+    fn portrait() -> Job {
+        Job {
+            view: "Head and shoulders portrait with a gentle smile.".into(),
+            portrait_crop: Some(PortraitCrop {
+                x: 117,
+                y: 39,
+                size: 287,
+            }),
+            ..job()
+        }
+    }
+
+    fn rear() -> Job {
+        Job {
+            view: "Full-body rear view, facing away from the viewer.".into(),
+            mirror_rear: true,
+            ..job()
+        }
+    }
+
     #[test]
     fn manifest_pins_distilled_graph() {
         let manifest: Value = serde_json::from_str(TEXT.manifest).unwrap();
@@ -251,6 +399,58 @@ mod tests {
             "SaveImage": {"input":{"required":{"images":["IMAGE"], "filename_prefix":["STRING"]}}, "output_node":true}
         });
         check_edit_nodes(&info, "0.49.0").unwrap();
+        assert!(
+            check_job_nodes(&rear(), &info, "0.49.0")
+                .unwrap_err()
+                .to_string()
+                .contains("ImageFlip")
+        );
+        info["ImageFlip"] = node(
+            json!({
+                "image":["IMAGE", {}],
+                "flip_method":["COMBO", {"options":["x-axis: vertically", "y-axis: horizontally"]}]
+            }),
+            "IMAGE",
+        );
+        check_job_nodes(&rear(), &info, "0.49.0").unwrap();
+        for (path, bad) in [
+            ("/output/0", json!("MASK")),
+            ("/input/required/image/0", json!("MASK")),
+            ("/input/required/flip_method", json!(["STRING"])),
+            (
+                "/input/required/flip_method/1/options",
+                json!(["x-axis: vertically"]),
+            ),
+        ] {
+            let mut invalid = info.clone();
+            *invalid["ImageFlip"].pointer_mut(path).unwrap() = bad;
+            assert!(check_job_nodes(&rear(), &invalid, "0.49.0").is_err());
+            check_job_nodes(&job(), &invalid, "0.49.0").unwrap();
+        }
+        info.as_object_mut().unwrap().remove("ImageFlip");
+        // Older ordinary edit jobs do not require ImageCrop, even when the
+        // server advertises an incompatible version of this optional node.
+        check_job_nodes(&job(), &info, "0.49.0").unwrap();
+        assert!(check_job_nodes(&portrait(), &info, "0.49.0").is_err());
+        info["ImageCrop"] = node(
+            json!({
+                "image":["IMAGE"], "x":["INT", {"min":0,"max":16384}], "y":["INT"],
+                "width":["INT"], "height":["INT"]
+            }),
+            "IMAGE",
+        );
+        check_job_nodes(&portrait(), &info, "0.49.0").unwrap();
+        for (path, bad) in [
+            ("/output/0", json!("MASK")),
+            ("/input/required/height/0", json!("FLOAT")),
+            ("/input/required/x/1/max", json!(116)),
+            ("/input/required/image/0", json!("MASK")),
+        ] {
+            let mut invalid = info.clone();
+            *invalid["ImageCrop"].pointer_mut(path).unwrap() = bad;
+            assert!(check_job_nodes(&portrait(), &invalid, "0.49.0").is_err());
+            check_job_nodes(&job(), &invalid, "0.49.0").unwrap();
+        }
         let upload = &mut info["LoadImage"]["input"]["required"]["image"][1]["image_upload"];
         *upload = json!(false);
         assert!(check_edit_nodes(&info, "0.49.0").is_err());
@@ -265,6 +465,7 @@ mod tests {
         assert_eq!(manifest["sha256"], edit_graph_hash());
         assert_ne!(edit_graph_hash(), graph_hash());
         let job = job();
+        assert_eq!(graph_hash_for_job(&job), edit_graph_hash());
         let path = format!("gameart/{}.png", job.reference_id.as_ref().unwrap());
         let graph = build(&job, Some(&path)).unwrap();
         assert_eq!(manifest["output"], output(&job));
@@ -296,6 +497,124 @@ mod tests {
     }
 
     #[test]
+    fn portrait_crop_is_versioned_and_cannot_be_bypassed_in_history() {
+        let mut job = portrait();
+        let path = format!("gameart/{}.png", job.reference_id.as_ref().unwrap());
+        let mut graph = build(&job, Some(&path)).unwrap();
+        let digest = graph_hash_for_job(&job);
+        assert_eq!(
+            digest,
+            "8ca23fa8404ad46fa9277ad68c471517960741ddf198659b32917a9c89baf479"
+        );
+        assert_ne!(digest, edit_graph_hash());
+        assert_eq!(
+            graph["77"],
+            json!({
+                "class_type":"ImageCrop",
+                "inputs":{"image":["76",0],"x":117,"y":39,"width":287,"height":287}
+            })
+        );
+        assert_eq!(graph["75:80"]["inputs"]["image"], json!(["77", 0]));
+        graph["75:80"]["inputs"]["megapixels"] = json!(1.0);
+        assert!(matches_reference(&graph, &job));
+        for (key, wrong) in [
+            ("/77/class_type", json!("ImageCropV2")),
+            ("/77/inputs/x", json!(118)),
+            ("/77/inputs/y", json!(38)),
+            ("/77/inputs/width", json!(286)),
+            ("/77/inputs/height", json!(288)),
+            ("/77/inputs/image", json!(["76", 1])),
+            ("/75:80/inputs/image", json!(["76", 0])),
+            ("/75:122/inputs/pixels", json!(["76", 0])),
+            ("/75:121/inputs/latent", json!(["75:66", 0])),
+            ("/75:123/inputs/latent", json!(["75:66", 0])),
+        ] {
+            let mut wrong_graph = graph.clone();
+            *wrong_graph.pointer_mut(key).unwrap() = wrong;
+            assert!(!matches_reference(&wrong_graph, &job), "{key}");
+        }
+        job.portrait_crop.as_mut().unwrap().x += 1;
+        assert_ne!(graph_hash_for_job(&job), digest);
+        assert!(!matches_reference(&graph, &job));
+        job.portrait_crop = None;
+        assert!(!matches_reference(&graph, &job));
+        let ordinary = build(&job, Some(&path)).unwrap();
+        assert!(ordinary.get("77").is_none());
+        job.portrait_crop = portrait().portrait_crop;
+        assert!(!matches_reference(&ordinary, &job));
+    }
+
+    #[test]
+    fn portrait_requires_a_character_reference_and_a_square_fully_inside_it() {
+        let mut job = portrait();
+        let path = format!("gameart/{}.png", job.reference_id.as_ref().unwrap());
+        validate_transform(&job, 404, 326).unwrap();
+        assert!(validate_transform(&job, 403, 326).is_err());
+        assert!(validate_transform(&job, 404, 325).is_err());
+        job.kind = "background".into();
+        assert!(build(&job, Some(&path)).is_err());
+        job.kind = "character".into();
+        job.portrait_crop.as_mut().unwrap().y = u32::MAX;
+        assert!(build(&job, Some(&path)).is_err());
+        job.portrait_crop = portrait().portrait_crop;
+        job.reference_id = None;
+        assert!(build(&job, None).is_err());
+    }
+
+    #[test]
+    fn rear_mirrors_only_the_reference_and_rejects_altered_history() {
+        let mut job = rear();
+        let path = format!("gameart/{}.png", job.reference_id.as_ref().unwrap());
+        let graph = build(&job, Some(&path)).unwrap();
+        assert_eq!(
+            graph_hash_for_job(&job),
+            "6dc93d51937aaccc074521222b67dd1eae4cf6b72f26c912af81ae5e1f451434"
+        );
+        assert_eq!(
+            graph["77"],
+            json!({
+                "class_type":"ImageFlip",
+                "inputs":{"image":["76",0],"flip_method":"y-axis: horizontally"}
+            })
+        );
+        assert_eq!(graph["75:80"]["inputs"]["image"], json!(["77", 0]));
+        assert_eq!(graph["75:122"]["inputs"]["pixels"], json!(["75:80", 0]));
+        assert_eq!(graph["9"]["inputs"]["images"], json!(["75:65", 0]));
+        assert_eq!(graph["75:65"]["class_type"], "VAEDecode");
+        assert!(matches_reference(&graph, &job));
+        for (key, wrong) in [
+            ("/77/class_type", json!("ImageCrop")),
+            ("/77/inputs/flip_method", json!("x-axis: vertically")),
+            ("/77/inputs/image", json!(["75:65", 0])),
+            ("/75:80/inputs/image", json!(["76", 0])),
+            ("/9/inputs/images", json!(["77", 0])),
+        ] {
+            let mut wrong_graph = graph.clone();
+            *wrong_graph.pointer_mut(key).unwrap() = wrong;
+            assert!(!matches_reference(&wrong_graph, &job), "{key}");
+        }
+        job.mirror_rear = false;
+        let ordinary = build(&job, Some(&path)).unwrap();
+        assert_eq!(graph_hash_for_job(&job), edit_graph_hash());
+        assert!(ordinary.get("77").is_none());
+        assert!(!matches_reference(&graph, &job));
+        job.mirror_rear = true;
+        assert!(!matches_reference(&ordinary, &job));
+        job.portrait_crop = portrait().portrait_crop;
+        assert!(build(&job, Some(&path)).is_err());
+        assert!(!matches_reference(&graph, &job));
+        job.portrait_crop = None;
+        job.view = portrait().view;
+        assert!(build(&job, Some(&path)).is_err());
+        job.view = rear().view;
+        job.kind = "background".into();
+        assert!(build(&job, Some(&path)).is_err());
+        job.kind = "character".into();
+        job.reference_id = None;
+        assert!(build(&job, None).is_err());
+    }
+
+    #[test]
     fn never_falls_back_or_substitutes_another_upload() {
         let mut job = job();
         let path = format!("gameart/{}.png", job.reference_id.as_ref().unwrap());
@@ -308,6 +627,7 @@ mod tests {
         job.reference_id = None;
         assert!(build(&job, Some(&path)).is_err());
         let text = build(&job, None).unwrap();
+        assert_eq!(graph_hash_for_job(&job), graph_hash());
         assert_eq!(output(&job), TEXT.output);
         assert_eq!(text["76"]["inputs"]["value"], job.prompt);
         assert!(matches_reference(&text, &job));

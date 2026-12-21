@@ -9,6 +9,7 @@ const CHARACTER: &[&str] = &[
     "proportions",
     "face",
     "hair",
+    "headwear",
     "outfit",
     "equipment",
     "colors",
@@ -83,7 +84,7 @@ pub(super) fn prompt(batch: &Batch, feedback: Option<&ReviewInput>) -> Result<St
 }
 
 fn inherit(batch: &mut Batch, source: Job) -> Result<()> {
-    if source.kind != batch.kind || source.state != "succeeded" {
+    if source.kind != batch.kind || source.state != "succeeded" || source.trashed_at.is_some() {
         return Err(Error::Invalid(
             "같은 종류의 완료된 작업만 기준본 또는 수정 근거로 사용할 수 있습니다.",
         ));
@@ -143,7 +144,15 @@ impl Studio {
         }
         let parent = if let Some(rid) = &batch.reference_id {
             self.checked_reference(conn, pid, rid)?;
-            confirmed(conn, rid)?.parent_job_id
+            let source = confirmed(conn, rid)?;
+            if let Some(crop) = batch.portrait_crop
+                && !crop.fits(source.width, source.height)
+            {
+                return Err(Error::Invalid(
+                    "표정 참조 영역은 원본 안의 64px 이상 정사각형이어야 합니다.",
+                ));
+            }
+            source.parent_job_id
         } else {
             None
         };

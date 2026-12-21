@@ -38,11 +38,7 @@ fn complete(db: &Studio, pid: &str, job: &Job, model_hash: &str) {
             height: 512,
             sha256,
             model_hash: model_hash.into(),
-            graph_hash: if job.reference_id.is_some() {
-                edit_graph_hash()
-            } else {
-                graph_hash()
-            },
+            graph_hash: graph_hash_for_job(job),
             server_version: "0.49.0".into(),
             elapsed_ms: 7,
         },
@@ -529,5 +525,81 @@ fn approval_for_current_weights_cannot_authorize_a_different_backbone_digest() {
             .unwrap()
             .join("exports/wrong_model")
             .exists()
+    );
+}
+
+#[test]
+fn delivery_pins_each_reference_transform_and_requires_restore_after_trash() {
+    let folder = tempfile::tempdir().unwrap();
+    let (engine, pid, root) = setup(folder.path(), true);
+    let db = &engine.studio;
+    let source = db.derive_reference(&pid, &root.id).unwrap();
+    let crop = json!({"x":111,"y":32,"size":288});
+    let batch = serde_json::from_value(json!({
+        "batchId":Uuid::new_v4().to_string(),"version":1,"kind":"character",
+        "mode":"real","seeds":["42"],"excluded":[],
+        "views":["Full body.", "Head and shoulders portrait with a gentle smile.",
+                 "Head and shoulders portrait with a serious frown.",
+                 "Full-body rear view, facing away from the viewer."],
+        "prompt":"keep the same face","width":512,"height":512,
+        "referenceId":source.id,"portraitCrop":crop,"mirrorRear":true
+    }))
+    .unwrap();
+    db.enqueue_batch(&pid, batch).unwrap();
+    let claim = || db.claim_next(&pid, true).unwrap().unwrap();
+    let full = claim();
+    assert!(full.portrait_crop.is_none() && !full.mirror_rear);
+    assert_eq!(graph_hash_for_job(&full), edit_graph_hash());
+    complete(db, &pid, &full, WEIGHTS[0].sha);
+
+    let finish = |job: &Job| {
+        complete(db, &pid, job, WEIGHTS[0].sha);
+        review(db, &pid, &job.id, "approved");
+        grant_all(db, &pid, &job.id);
+    };
+    let publish = |job| deliver(db, &pid, request_for("face", vec![item(job, "portrait")]));
+    let mut wrong = claim();
+    wrong.portrait_crop.as_mut().unwrap().x += 1;
+    finish(&wrong);
+    assert!(
+        publish(&wrong)
+            .unwrap_err()
+            .to_string()
+            .contains("VERSION_MISMATCH")
+    );
+    let portrait = claim();
+    assert!(!portrait.mirror_rear);
+    finish(&portrait);
+    db.trash_asset(&pid, &portrait.id).unwrap();
+    assert!(
+        publish(&portrait)
+            .unwrap_err()
+            .to_string()
+            .contains("휴지통")
+    );
+    db.restore_asset(&pid, &portrait.id).unwrap();
+    let path = publish(&portrait).unwrap();
+    let record = read_json(&path.join("private/record.json"));
+    assert_eq!(record["assets"][0]["job"]["portraitCrop"], crop);
+    assert_eq!(
+        record["assets"][0]["job"]["output"]["graphHash"],
+        graph_hash_for_job(&portrait)
+    );
+    let public = read_json(&path.join("delivery/manifest.json")).to_string();
+    assert!(!public.contains("portraitCrop") && !public.contains("graphHash"));
+    let rear = claim();
+    assert!(rear.mirror_rear && rear.portrait_crop.is_none());
+    finish(&rear);
+    let path = deliver(db, &pid, request_for("back", vec![item(&rear, "rear")])).unwrap();
+    let record = read_json(&path.join("private/record.json"));
+    assert_eq!(record["assets"][0]["job"]["mirrorRear"], true);
+    assert_eq!(
+        record["assets"][0]["job"]["output"]["graphHash"],
+        graph_hash_for_job(&rear)
+    );
+    assert!(
+        !read_json(&path.join("delivery/manifest.json"))
+            .to_string()
+            .contains("mirrorRear")
     );
 }

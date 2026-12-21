@@ -213,7 +213,8 @@ export function DeliveryPage({ snapshot, revision, open, operating }: {
   const projectId = snapshot.project.id;
   const jobs = snapshot.jobs.filter(successful);
   const approved = jobs.filter(job => job.latestReviewStatus === "approved");
-  const [items, setItems] = useState<DeliveryDraft[]>([]);
+  const [selection, setItems] = useState<DeliveryDraft[]>([]);
+  const items = selection.filter(row => jobs.some(j => j.id === row.jobId));
   const [maskReports, setMaskReports] = useState<MaskReports>({});
   const reportMask = useCallback((digest: string, report?: Rights) => {
     setMaskReports(current => ({ ...current, [digest]: report }));
@@ -231,6 +232,13 @@ export function DeliveryPage({ snapshot, revision, open, operating }: {
   const item = items.find(i => i.jobId === active);
   const ids = items.map(i => i.jobId).join(",");
   const approvals = jobs.map(j => j.id + j.latestReviewStatus).join(",");
+  useEffect(() => {
+    // A review opened from this page can trash one of the selected images.
+    if (items.length === selection.length) return;
+    setItems(items);
+    if (!item) setActive(items[0]?.jobId ?? "");
+    setOutput(""); setError("");
+  }, [items, selection, item]);
   useEffect(() => {
     let current = true;
     setReports({}); setReportError("");

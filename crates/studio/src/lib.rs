@@ -1,5 +1,6 @@
 //! Game Art Studio의 프로젝트와 영속 작업 대기열.
 mod backup;
+mod character;
 mod lineage;
 mod model;
 mod monitoring;
@@ -8,6 +9,7 @@ mod publication;
 mod queue;
 mod references;
 mod rights;
+mod trash;
 
 use std::{
     fs::{self, File},
@@ -40,6 +42,7 @@ const MIGRATIONS: &[&str] = &[
     include_str!("../../../migrations/003_reference_images.sql"),
     include_str!("../../../migrations/004_monitoring.sql"),
     include_str!("../../../migrations/005_production.sql"),
+    include_str!("../../../migrations/006_asset_trash.sql"),
 ];
 
 pub type Result<T> = std::result::Result<T, Error>;
@@ -304,8 +307,10 @@ impl Studio {
     }
 
     pub fn reviews(&self, pid: &str, jid: &str) -> Result<Vec<Review>> {
-        let conn = self.connection(pid)?;
-        let mut stmt = conn.prepare(
+        let mut conn = self.connection(pid)?;
+        let tx = conn.transaction()?;
+        trash::ensure_visible(&tx, jid)?;
+        let mut stmt = tx.prepare(
             "SELECT r.input_json,r.created_at FROM reviews r
              JOIN assets a ON r.asset_id=a.id WHERE a.job_id=?1 ORDER BY r.rowid DESC",
         )?;
@@ -327,7 +332,8 @@ impl Studio {
         let changed = conn.execute(
             "INSERT INTO reviews(id,asset_id,input_json,created_at)
              SELECT ?1,a.id,?2,?3 FROM assets a JOIN jobs j ON j.id=a.job_id
-             WHERE j.id=?4 AND j.state='succeeded'",
+             WHERE j.id=?4 AND j.state='succeeded'
+               AND NOT EXISTS (SELECT 1 FROM trashed_assets t WHERE t.job_id=j.id)",
             params![id(), serde_json::to_string(&input)?, now(), jid],
         )?;
         if changed != 1 {

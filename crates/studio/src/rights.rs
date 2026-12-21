@@ -156,6 +156,9 @@ fn sources(conn: &Connection, jid: &str) -> Result<Rights> {
             return Err(Error::Invalid("기준본 연결에 순환이 있습니다."));
         }
         let j = job(conn, &jid)?;
+        if j.trashed_at.is_some() {
+            return Err(crate::trash::TRASHED);
+        }
         if j.mode != "real" || j.output.is_none() {
             return Err(Error::Invalid(
                 "생성 결과가 있는 작업만 권리를 검토할 수 있습니다.",

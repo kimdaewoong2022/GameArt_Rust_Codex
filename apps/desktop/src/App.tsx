@@ -12,6 +12,7 @@ import { Gallery, Queue } from "./Results";
 import { Viewer } from "./Viewer";
 import { Backups } from "./Backups";
 import { DeliveryPage } from "./Delivery";
+import { isTrashed } from "./plan";
 
 const pages = {
   studio: ["작업실", WandSparkles], queue: ["작업 대기열", ListVideo], gallery: ["이미지 검수", GalleryHorizontalEnd],
@@ -68,14 +69,25 @@ export default function App() {
   const [page, setPage] = useState<Page>("studio");
   const [draft, setDraft] = useState<Draft>();
   const otherDraft = useRef<Draft | undefined>(undefined);
-  const [viewer, open] = useState<Job>();
+  const [selected, open] = useState<Job>();
+  const viewer = selected && snapshot?.jobs.find(j => j.id === selected.id && isTrashed(j) === isTrashed(selected));
+  const [notice, setNotice] = useState("");
   const [revision, setRevision] = useState(0);
   const lock = useRef(false);
   const epoch = useRef(0);
   const project = snapshot?.project;
 
+  useEffect(() => {
+    if (selected && !viewer) open(undefined);
+  }, [selected, viewer]);
+  useEffect(() => {
+    if (!notice) return;
+    const timer = window.setTimeout(() => setNotice(""), 3600);
+    return () => clearTimeout(timer);
+  }, [notice]);
+
   function navigate(next: Page) {
-    setPage(next); setError("");
+    setPage(next); setError(""); setNotice("");
     document.querySelector(".content")?.scrollTo?.(0, 0);
   }
 
@@ -151,6 +163,9 @@ export default function App() {
     }
   });
   const submit = (batch: Batch) => transact(async () => {
+    if (snapshot?.jobs.some(job => isTrashed(job) && (job.id === batch.parentJobId || job.id === batch.revisionOf))) {
+      throw "휴지통에 있는 기준본이나 수정 대상은 복원한 뒤 사용할 수 있습니다.";
+    }
     const result = await api.enqueue(project!.id, batch);
     setSnapshot(result); setDraft(current => current && { ...current, batchId: crypto.randomUUID() });
     navigate("queue");
@@ -159,7 +174,21 @@ export default function App() {
     if (draft && draft.kind !== next.kind) otherDraft.current = draft;
     setDraft(next); open(undefined); navigate("studio");
   };
-  const reuse = (job: Job) => edit(reuseDraft(job));
+  const reuse = (job: Job) => { if (!isTrashed(job)) edit(reuseDraft(job)); };
+  const move = async (job: Job) => {
+    if (!project || lock.current) throw new Error("다른 작업을 처리 중입니다. 잠시 후 다시 시도하세요.");
+    const restore = isTrashed(job);
+    lock.current = true; ++epoch.current; setBusy(true); setNotice("");
+    try {
+      const next = await (restore ? api.restoreAsset : api.trash)(project.id, job.id);
+      const target = next.jobs.find(row => row.id === job.id);
+      if (next.project.id !== project.id || !target || isTrashed(target) === restore) {
+        throw new Error("변경된 이미지 상태를 확인할 수 없습니다. 목록을 다시 확인하세요.");
+      }
+      open(undefined); setSnapshot(next); setRevision(value => value + 1); setPollError("");
+      setNotice(restore ? "검수 목록으로 복원했습니다." : "이미지를 휴지통으로 옮겼습니다.");
+    } finally { lock.current = false; setBusy(false); }
+  };
   const restored = (item: Project) => void transact(async () => {
     setProjects(list => [item, ...(list ?? [])]);
     await load(item);
@@ -208,7 +237,7 @@ export default function App() {
           busy={busy} settings={() => navigate("settings")} onSubmit={submit} />}
         {page === "queue" && <Queue {...results} busy={busy} reuse={reuse}
           perform={request => void transact(async () => setSnapshot(await request()))} />}
-        {page === "gallery" && <Gallery {...results} />}
+        {page === "gallery" && <Gallery key={project.id} {...results} move={move} />}
         {page === "delivery" && <DeliveryPage key={project.id} snapshot={snapshot} revision={revision} open={open}
           operating={setFileOperation} />}
         {page === "backups" && <Backups snapshot={snapshot} restored={restored} operating={setFileOperation} />}
@@ -220,7 +249,8 @@ export default function App() {
       </div>
     </main>
     {alert}
-    {viewer && <Viewer key={project.id + viewer.id} job={viewer} snapshot={snapshot} reuse={() => reuse(viewer)}
+    {notice && !alert && !viewer && <div className="asset-feedback" role="status">{notice}</div>}
+    {viewer && <Viewer key={project.id + viewer.id} job={viewer} snapshot={snapshot} move={move} reuse={() => reuse(viewer)}
       derive={reference => edit(deriveDraft(viewer, reference))}
       close={() => open(undefined)} changed={refreshReview} />}
   </div>;

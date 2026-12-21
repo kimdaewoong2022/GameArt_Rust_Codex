@@ -117,6 +117,22 @@ async fn retry_job(state: App<'_>, project_id: String, job_id: String) -> Reply<
     .await
 }
 #[tauri::command]
+async fn trash_asset(state: App<'_>, project_id: String, job_id: String) -> Reply<Snapshot> {
+    blocking(state, move |e| {
+        e.studio.trash_asset(&project_id, &job_id)?;
+        Ok(e.studio.snapshot(&project_id)?)
+    })
+    .await
+}
+#[tauri::command]
+async fn restore_asset(state: App<'_>, project_id: String, job_id: String) -> Reply<Snapshot> {
+    blocking(state, move |e| {
+        e.studio.restore_asset(&project_id, &job_id)?;
+        Ok(e.studio.snapshot(&project_id)?)
+    })
+    .await
+}
+#[tauri::command]
 async fn image_data(state: App<'_>, project_id: String, job_id: String) -> Reply<String> {
     blocking(state, move |e| {
         gameart_engine::image_data(&e.studio, &project_id, &job_id)
@@ -345,6 +361,8 @@ fn desktop() -> tauri::Builder<tauri::Wry> {
         pause_queue,
         cancel_job,
         retry_job,
+        trash_asset,
+        restore_asset,
         image_data,
         reviews,
         review_asset,
