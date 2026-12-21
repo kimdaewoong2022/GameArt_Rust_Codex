@@ -14,6 +14,31 @@ mod hair;
 #[path = "automatic_hat.rs"]
 mod hat;
 
+// Output outside the face is already required to be pixel-identical. Ignore
+// small channel fluctuations inside the mask when comparing two expressions.
+fn same_expression(a: &RgbImage, b: &RgbImage) -> bool {
+    a.dimensions() == b.dimensions()
+        && a.pixels()
+            .zip(b.pixels())
+            .filter(|(p, q)| (0..3).any(|i| p[i].abs_diff(q[i]) > 40))
+            .take(501)
+            .count()
+            <= 500
+}
+
+#[test]
+fn portrait_differences_ignore_noise_but_keep_small_expression_changes() {
+    let a = RgbImage::from_pixel(1024, 1024, image::Rgb([170; 3]));
+    let mut b = RgbImage::from_pixel(1024, 1024, image::Rgb([172; 3]));
+    assert!(same_expression(&a, &b));
+    for y in 450..460 {
+        for x in 480..546 {
+            b.put_pixel(x, y, image::Rgb([45; 3]));
+        }
+    }
+    assert!(!same_expression(&a, &b));
+}
+
 pub(crate) fn assess(
     studio: &Studio,
     pid: &str,
@@ -50,6 +75,19 @@ pub(crate) fn assess(
         }
         if changed <= 1500 {
             return Ok(Some("얼굴 변화 부족"));
+        }
+        for peer in studio.checked_siblings(pid, &j.id)? {
+            if peer.face_mask != Some(mask)
+                || peer.portrait_crop != Some(crop)
+                || peer.reference_id != j.reference_id
+            {
+                continue;
+            }
+            let bytes = crate::media::checked(studio, pid, &peer)?;
+            let other = crate::media::decode(&bytes, &peer)?.into_rgb8();
+            if same_expression(&out, &other) {
+                return Ok(Some("다른 표정과 얼굴 변화가 거의 동일함"));
+            }
         }
     } else {
         let (top, height, _) = silhouette(&im)?;

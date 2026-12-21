@@ -7,7 +7,7 @@ use image::{
 use std::collections::BTreeSet;
 
 // Synthetic input with identifiable borders and a private metadata field. No GPU is used.
-fn complete(db: &Studio, pid: &str, job: &Job, model_hash: &str) {
+pub(super) fn complete(db: &Studio, pid: &str, job: &Job, model_hash: &str) {
     let pixels = RgbImage::from_fn(512, 512, |x, y| {
         if !(128..384).contains(&x) {
             Rgb([20, 140, 80])

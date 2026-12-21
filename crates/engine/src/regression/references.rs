@@ -24,6 +24,45 @@ fn masked_portrait(batch: &mut Batch) {
     });
 }
 
+#[test]
+fn repeated_portrait_retries_once_then_requires_review() {
+    let folder = tempfile::tempdir().unwrap();
+    let (engine, pid, mut batch) = project(folder.path());
+    let db = &engine.studio;
+    let input = image::RgbImage::from_pixel(512, 512, Rgb([245; 3]));
+    let data = fixture(input.into(), ImageFormat::Png);
+    batch.reference_id = Some(
+        import_reference(db, &pid, "face.png", &data, true)
+            .unwrap()
+            .id,
+    );
+    masked_portrait(&mut batch);
+    batch
+        .views
+        .push("Head and shoulders portrait with a gentle smile.".into());
+    db.enqueue_character_set(&pid, vec![batch]).unwrap();
+    for index in 0..3 {
+        let j = db.claim_next(&pid, true).unwrap().unwrap();
+        super::delivery::complete(db, &pid, &j, WEIGHTS[0].sha);
+        let pending = db.pending_check(&pid).unwrap().unwrap();
+        let verdict = automatic::assess(db, &pid, &pending).unwrap();
+        assert_eq!(
+            verdict,
+            (index > 0).then_some("다른 표정과 얼굴 변화가 거의 동일함")
+        );
+        db.record_check(&pid, &j.id, Ok(verdict)).unwrap();
+    }
+    let jobs = db.snapshot(&pid).unwrap().jobs;
+    assert_eq!(jobs.len(), 3);
+    assert!(
+        jobs[2]
+            .quality
+            .as_ref()
+            .unwrap()
+            .starts_with("수동 검수 필요")
+    );
+}
+
 fn protected_rear(batch: &mut Batch) {
     batch.views = vec!["Full-body rear view, facing away from the viewer.".into()];
     batch.mirror_rear = true;

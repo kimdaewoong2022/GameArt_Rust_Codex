@@ -411,6 +411,55 @@ fn rear_patches_persist_only_for_rear_jobs_across_reopen_retry_and_reduction() {
 }
 
 #[test]
+fn checked_siblings_follow_retries_and_ignore_trash_and_other_batches() {
+    let (_root, studio, pid) = open();
+    let reference_id = Some(import_reference(&studio, &pid).id);
+    let make = || Batch {
+        reference_id: reference_id.clone(),
+        views: vec![FRONT.into(), REAR.into()],
+        ..batch("real")
+    };
+    studio.enqueue_character_set(&pid, vec![make()]).unwrap();
+    let first = finish_next(&studio, &pid);
+    studio
+        .record_check(&pid, &first.id, Ok(Some("검사")))
+        .unwrap();
+    let second = finish_next(&studio, &pid);
+    assert!(
+        studio
+            .checked_siblings(&pid, &second.id)
+            .unwrap()
+            .is_empty()
+    );
+    studio.record_check(&pid, &second.id, Ok(None)).unwrap();
+    let retry = finish_next(&studio, &pid);
+    assert_eq!(
+        studio.checked_siblings(&pid, &retry.id).unwrap()[0].id,
+        second.id
+    );
+    studio.record_check(&pid, &retry.id, Ok(None)).unwrap();
+    assert_eq!(
+        studio.checked_siblings(&pid, &second.id).unwrap()[0].id,
+        retry.id
+    );
+    studio.trash_asset(&pid, &retry.id).unwrap();
+    assert!(
+        studio
+            .checked_siblings(&pid, &second.id)
+            .unwrap()
+            .is_empty()
+    );
+    studio.enqueue_character_set(&pid, vec![make()]).unwrap();
+    let separate = finish_next(&studio, &pid);
+    assert!(
+        studio
+            .checked_siblings(&pid, &separate.id)
+            .unwrap()
+            .is_empty()
+    );
+}
+
+#[test]
 fn automatic_checks_are_atomic_and_retry_only_once() {
     let (_root, studio, pid) = open();
     let b = Batch {

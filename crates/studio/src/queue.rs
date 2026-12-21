@@ -238,6 +238,24 @@ impl Studio {
         jid.map(|id| job(&conn, &id)).transpose()
     }
 
+    /// Compare only passed siblings of this original batch, including their retries.
+    pub fn checked_siblings(&self, pid: &str, jid: &str) -> Result<Vec<Job>> {
+        let conn = self.connection(pid)?;
+        let mut query = conn.prepare(
+            "SELECT peer.id FROM character_checks current_check
+             JOIN jobs root ON root.id=coalesce(current_check.retry_of,current_check.job_id)
+             JOIN jobs sibling ON sibling.batch_id=root.batch_id AND sibling.view<>root.view
+             JOIN character_checks c ON coalesce(c.retry_of,c.job_id)=sibling.id
+             JOIN jobs peer ON peer.id=c.job_id
+             WHERE current_check.job_id=?1 AND c.verdict='기초 검사 통과'
+             AND peer.state='succeeded'
+             AND NOT EXISTS (SELECT 1 FROM trashed_assets WHERE job_id=peer.id)
+             ORDER BY peer.rowid",
+        )?;
+        let ids = query.query_map([jid], |r| r.get::<_, String>(0))?;
+        ids.map(|id| job(&conn, &id?)).collect()
+    }
+
     pub fn record_check(
         &self,
         pid: &str,
