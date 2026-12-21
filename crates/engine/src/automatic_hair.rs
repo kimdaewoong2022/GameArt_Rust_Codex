@@ -1,6 +1,47 @@
 //! Small coloured band between dark hair above and below the crown.
 use image::RgbImage;
 
+// Sample only the crown of a neutral-paper silhouette. Exclude the face,
+// forehead and neighbouring equipment. The same check covers silver helmets.
+pub(super) fn silver_share(im: &RgbImage, top: u32, height: u32, cx: u32) -> u32 {
+    let bg = im.get_pixel(0, 0);
+    let mut ink = 0;
+    let mut silver = 0;
+    for y in top..top + height / 20 {
+        for x in cx.saturating_sub(height / 25)..(cx + height / 25).min(im.width()) {
+            let p = im.get_pixel(x, y);
+            if (0..3).all(|k| p[k].abs_diff(bg[k]) <= 38) {
+                continue;
+            }
+            ink += 1;
+            let [r, g, b] = p.0;
+            if r.min(g).min(b) >= 120 && r.abs_diff(g) <= 22 && b >= r && b - r <= 48 {
+                silver += 1;
+            }
+        }
+    }
+    silver * 100 / ink.max(1)
+}
+
+#[test]
+fn silver_crown_ignores_the_paper_and_warm_skin() {
+    for (color, share) in [
+        ([165, 178, 194], 100),
+        ([48, 35, 31], 0),
+        ([212, 182, 165], 0),
+        ([248; 3], 0),
+    ] {
+        let im = RgbImage::from_fn(300, 500, |x, y| {
+            image::Rgb(if (170..186).contains(&x) && y >= 20 {
+                color
+            } else {
+                [248; 3]
+            })
+        });
+        assert_eq!(silver_share(&im, 20, 450, 178), share);
+    }
+}
+
 #[derive(Clone, Copy, PartialEq, Debug)]
 pub(super) enum Tie {
     Red,

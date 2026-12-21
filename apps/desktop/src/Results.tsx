@@ -1,7 +1,9 @@
 import { useEffect, useRef, useState } from "react";
 import { ArrowRight, CircleX, FileImage, Images, ListVideo, Pause, Play, RotateCw, ScanEye, Trash2, Undo2 } from "lucide-react";
 import { api, type Job, type Snapshot } from "./api";
-import { awaitingCheck, isTrashed, jobName, pending, successful, timestamp } from "./plan";
+import { awaitingCheck, isTrashed, jobName, pending, successful, timestamp, variants } from "./plan";
+import { useReferences } from "./ReferencePicker";
+import { useImage } from "./useImage";
 import { AssetAction, type MoveAsset } from "./AssetAction";
 import { JobProgress, Reduce, Resolve, timings } from "./JobControls";
 
@@ -148,13 +150,69 @@ const reviewFilters = [
   ["자동 재생성", (j: Job) => !!j.retryOf],
 ] as const;
 
+interface ReferenceGroup {
+  reference: string;
+  version: number;
+  seed: string;
+  jobs: Job[];
+}
+
+function referenceGroups(live: Job[], all: Job[]) {
+  const byId = new Map(all.map(job => [job.id, job]));
+  const groups = new Map<string, ReferenceGroup>();
+  for (const job of live) {
+    if (!job.quality || !job.referenceId) continue;
+    const seed = (job.retryOf && byId.get(job.retryOf)?.seed) || job.seed;
+    const key = [job.referenceId, job.version, seed].join("/");
+    const group = groups.get(key) ?? { reference: job.referenceId, version: job.version, seed, jobs: [] };
+    group.jobs.push(job);
+    groups.set(key, group);
+  }
+  return groups;
+}
+
+function ReferenceFilter({ projectId, groups, value, select, hide, toggle, paired }: {
+  projectId: string; groups: Map<string, ReferenceGroup>; value: string;
+  select: (value: string) => void; hide: boolean; toggle: (hide: boolean) => void; paired: number;
+}) {
+  const { items, error } = useReferences(projectId);
+  const names = new Map(items.map(item => [item.id, item.name]));
+  const image = useImage(projectId, groups.get(value)?.reference, "reference");
+  return <div className="flex review-source">
+    {image.src && <img src={image.src} alt="검수 기준본" />}
+    <label>기준본과 시작 시드
+      <select aria-label="기준본과 시작 시드" value={value} onChange={e => select(e.target.value)}>
+        <option value="">전체 이미지</option>
+        {[...groups].map(([key, group]) => <option key={key} value={key}>
+          {names.get(group.reference) ?? "기준본"} · {group.reference.slice(0, 8)} · v{group.version} · 시드 {group.seed} · {group.jobs.length}장
+        </option>)}
+      </select>
+    </label>
+    {paired > 0 && <label className="flex"><input type="checkbox" checked={hide}
+      onChange={e => toggle(e.target.checked)} />재생성 전 원본 숨기기 ({paired})</label>}
+    {(error || image.error) && <small className="danger">{error || image.error}</small>}
+  </div>;
+}
+
 export function Gallery({ snapshot, open, workshop, move }: ResultProps & { move: MoveAsset }) {
   const [trash, showTrash] = useState(false);
   const [filter, setFilter] = useState(0);
+  const [source, setSource] = useState("");
+  const [hideOriginals, setHideOriginals] = useState(false);
   const live = snapshot.jobs.filter(successful).sort((a, b) => b.createdAt - a.createdAt);
   const removed = snapshot.jobs.filter(isTrashed).sort((a, b) => b.trashedAt! - a.trashedAt!);
   const hasChecks = live.some(j => j.quality);
-  const jobs = trash ? removed : hasChecks ? live.filter(reviewFilters[filter][1]) : live;
+  const groups = referenceGroups(live, snapshot.jobs);
+  const group = groups.get(source);
+  const scoped = group?.jobs ?? live;
+  const replaced = new Set(scoped.flatMap(j => j.retryOf ? [j.retryOf] : []));
+  const paired = scoped.filter(j => replaced.has(j.id)).length;
+  const visible = hideOriginals ? scoped.filter(j => !replaced.has(j.id)) : scoped;
+  const jobs = trash ? removed : hasChecks ? visible.filter(reviewFilters[filter][1]) : live;
+  if (!trash && group) {
+    const rank = (j: Job) => variants.character.findIndex(([, view]) => view === j.view);
+    jobs.sort((a, b) => rank(a) - rank(b));
+  }
   return <div className="stack">
     <div className="row gallery-tabs">
       <div className="segmented">
@@ -163,16 +221,19 @@ export function Gallery({ snapshot, open, workshop, move }: ResultProps & { move
       </div>
       {trash && <p>원본과 검수 이력을 보관합니다. 복원 후 다시 사용할 수 있습니다.</p>}
     </div>
+    {!trash && groups.size > 0 && <ReferenceFilter projectId={snapshot.project.id} groups={groups}
+      value={group ? source : ""} select={value => { setSource(value); setFilter(0); }}
+      hide={hideOriginals} toggle={setHideOriginals} paired={paired} />}
     {!trash && hasChecks && <div className="flex" role="group" aria-label="자동 검사 결과 필터">
       {reviewFilters.map(([label, matches], index) => <button key={label} className="chip"
-        aria-pressed={filter === index} onClick={() => setFilter(index)}>{label} {live.filter(matches).length}</button>)}
+        aria-pressed={filter === index} onClick={() => setFilter(index)}>{label} {visible.filter(matches).length}</button>)}
     </div>}
     {jobs.length > 0 ? <div className="gallery">{jobs.map(job => <Thumbnail key={job.id} job={job} move={move}
       open={() => open(job)} projectId={snapshot.project.id} />)}</div> : trash ?
       <div className="panel placeholder empty"><Trash2 /><h2>휴지통이 비어 있습니다</h2>
         <button className="outline" onClick={() => showTrash(false)}>검수 목록으로 돌아가기</button></div> :
       live.length ? <div className="panel placeholder empty"><h2>이 조건에 해당하는 이미지가 없습니다</h2>
-        <button className="outline" onClick={() => setFilter(0)}>전체 이미지 보기</button></div> :
+        <button className="outline" onClick={() => { setSource(""); setHideOriginals(false); setFilter(0); }}>전체 이미지 보기</button></div> :
       <Empty gallery workshop={workshop} />}
   </div>;
 }

@@ -1,6 +1,9 @@
 //! Isolated automatic character run. Supply authorized front-view PNGs.
 //! Each completed project writes a compact report under the printed QA root.
 
+#[path = "support/review.rs"]
+mod review;
+
 use anyhow::{Context, Result, ensure};
 use base64::{Engine as _, engine::general_purpose::STANDARD};
 use gameart_engine::{Engine, import_reference};
@@ -134,6 +137,7 @@ fn main() -> Result<()> {
             );
             results.push(json!({
                 "view":first.view,"original":first.id,"firstCheck":first.quality,
+                "originalSha256":first.output.as_ref().context("missing original")?.sha256,
                 "final":selected.id,"seed":selected.seed,"quality":selected.quality,
                 "sha256":output.sha256
             }));
@@ -142,6 +146,7 @@ fn main() -> Result<()> {
         let manual = 6 - passed;
         let summary = json!({
             "project":pid,"input":index+1,"referenceSha256":reference_hash,
+            "storedReferenceSha256":source.sha256,
             "initialSeed":seed.to_string(),"passed":passed,"manual":manual,
             "retries":retries,"elapsedMs":started.elapsed().as_millis(),
         });
@@ -166,5 +171,5 @@ fn main() -> Result<()> {
         serde_json::to_writer_pretty(&mut next, &run)?;
         next.persist(root.join("summary.json"))?;
     }
-    Ok(())
+    review::write_page(&root)
 }

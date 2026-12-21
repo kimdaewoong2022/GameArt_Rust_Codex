@@ -39,6 +39,10 @@
 .job-progress progress { flex: 1; accent-color: var(--accent); }
 .reconcile { margin-top: 12px; padding: 16px; border-radius: 12px; background: #13141a; }
 .job-row .actions button { flex-shrink: 0; }
+.review-source { flex-wrap: wrap; }
+.review-source img { width: 50px; height: 68px; object-fit: contain; border-radius: 4px; }
+.review-source label:first-of-type { width: min(100%, 460px); }
+.review-source select { width: 100%; margin-top: 4px; }
 .gallery { display: grid; grid-template-columns: repeat(auto-fill, minmax(275px, 1fr)); gap: 20px; }
 .tile { flex-direction: column; text-align: left; align-items: stretch; gap: 0; padding: 0; overflow: hidden; }
 .tile-image { display: grid; grid-template-rows: minmax(0, 1fr); place-items: center; aspect-ratio: 1; overflow: hidden; background: #0e0f13; }

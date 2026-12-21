@@ -220,6 +220,39 @@ describe("desktop workflow with a test IPC adapter", () => {
     expect(screen.getByText("검사 대기")).toBeTruthy();
   });
 
+  it("groups by reference, version and exact starting seed without hiding orphan originals", async () => {
+    const result: Job = { ...job, referenceId: "hero", mode: "real", state: "succeeded", quality: "기초 검사 통과",
+      output: { width: 832, height: 1216, sha256: "a", modelHash: "b", graphHash: "c", serverVersion: "test", elapsedMs: 50 } };
+    vi.spyOn(api, "image").mockResolvedValue("data:image/png;base64,TEST");
+    vi.spyOn(api, "referenceImage").mockResolvedValue("data:image/png;base64,REF");
+    vi.mocked(api.references).mockResolvedValue([{ id: "hero", name: "기사", width: 832, height: 1216, sha256: "abc" }]);
+    const side = { ...result, view: variants.character[2][1] };
+    vi.mocked(api.snapshot).mockResolvedValue({ ...snapshot, jobs: [
+      { ...side, id: "retry", retryOf: "side", seed: "9007199254740995", quality: "수동 검수 필요 · 손" },
+      { ...side, id: "side", quality: "재생성 등록 · 손" }, result,
+      { ...result, id: "gone", trashedAt: 1, retryOf: result.id },
+      { ...result, id: "next", seed: "9007199254740992" },
+      { ...result, id: "earlier", version: 2 },
+      { ...result, id: "other", referenceId: "knight" },
+    ] });
+    await openStudio();
+    fireEvent.click(button(/이미지 검수/));
+    const picker = await screen.findByLabelText("기준본과 시작 시드") as HTMLSelectElement;
+    expect(picker.options).toHaveLength(5);
+    const option = await screen.findByRole("option", { name: /기사.*v1.*9007199254740993.*3장/ }) as HTMLOptionElement;
+    fireEvent.change(picker, { target: { value: option.value } });
+    expect(await screen.findByAltText("검수 기준본")).toBeTruthy();
+    expect(button("전체 3")).toBeTruthy();
+    fireEvent.click(screen.getByRole("checkbox", { name: /재생성 전 원본 숨기기/ }));
+    expect(button("전체 2")).toBeTruthy();
+    const tiles = screen.getAllByRole("button", { name: /시드 .* 검수$/ });
+    expect(tiles.map(t => t.getAttribute("aria-label"))).toEqual([expect.stringContaining("정면"), expect.stringContaining("9007199254740995")]);
+    fireEvent.click(button("수동 검수 필요 1"));
+    expect(screen.getAllByRole("button", { name: /시드 .* 검수$/ })).toHaveLength(1);
+    fireEvent.click(button("휴지통 1"));
+    expect(screen.queryByLabelText("기준본과 시작 시드")).toBeNull();
+  });
+
   it("requires review before creating a proof and rechecks rights in the export request", async () => {
     const output = {
       width: 832, height: 1216, sha256: "a".repeat(64), modelHash: "b".repeat(64),

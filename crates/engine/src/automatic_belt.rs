@@ -51,8 +51,8 @@ struct Spot {
 }
 
 impl Spot {
-    fn observed(self) -> Option<Self> {
-        (self.area >= 100).then_some(self)
+    fn observed(self, threshold: u32) -> Option<Self> {
+        (self.area >= threshold).then_some(self)
     }
     fn consistent(a: Option<Self>, b: Option<Self>, rear: bool) -> bool {
         match (a, b) {
@@ -69,6 +69,11 @@ impl Spot {
 }
 
 impl Belt {
+    pub fn detect_output(self, im: &RgbImage, top: u32, height: u32, rear: bool) -> Option<Self> {
+        let pair = rear && self.left.is_some() && self.right.is_some();
+        detect_with_pair(im, top, height, pair.then_some(self.color))
+    }
+
     // Warm skin shadows can qualify as red even on both hands. Only
     // disambiguate when each smaller spot lies below and outside a pouch.
     fn flanked_by_hands(self, other: Self) -> bool {
@@ -215,6 +220,15 @@ fn pigment([r, g, b]: [u8; 3]) -> Option<usize> {
 }
 
 pub(super) fn detect(im: &RgbImage, top: u32, height: u32) -> Option<Belt> {
+    detect_with_pair(im, top, height, None)
+}
+
+fn detect_with_pair(
+    im: &RgbImage,
+    top: u32,
+    height: u32,
+    expected_pair: Option<&str>,
+) -> Option<Belt> {
     // Fixed sampling cost regardless of input resolution. Reject a shirt,
     // trousers or belt spanning the centre in the same colour.
     let mut counts = [[Spot::default(); 3]; 3];
@@ -251,23 +265,26 @@ pub(super) fn detect(im: &RgbImage, top: u32, height: u32) -> Option<Belt> {
         .filter_map(|([l, r, other], color)| {
             // Matching spots reinforce one another. A single weak spot
             // still needs 120 samples to count as a belt accessory.
-            let min_area = if l.observed().is_some()
-                && r.observed().is_some()
+            // A rotated pouch can expose less coloured fabric in back view.
+            // Require a known pair of this colour and at least one full spot.
+            let threshold = if expected_pair == Some(color) {
+                85
+            } else {
+                100
+            };
+            let paired = l.area >= threshold && r.area >= threshold
                 // Outer red slivers often belong to fingertips below cuffs.
                 && l.dx <= 36*l.area && r.dx <= 36*r.area
-                && Spot::consistent(Some(l), Some(r), false)
-            {
-                100
-            } else {
-                120
-            };
+                && Spot::consistent(Some(l), Some(r), false);
+            let min_area = if paired { 100 } else { 120 };
+            let threshold = if paired { threshold } else { 100 };
             if other.area * 3 > l.area + r.area || !(min_area..=900).contains(&l.area.max(r.area)) {
                 return None;
             }
             Some(Belt {
                 color,
-                left: l.observed(),
-                right: r.observed(),
+                left: l.observed(threshold),
+                right: r.observed(threshold),
             })
         });
     let item = hits.next()?;
@@ -275,6 +292,28 @@ pub(super) fn detect(im: &RgbImage, top: u32, height: u32) -> Option<Belt> {
         None => Some(item),
         Some(other) if item.flanked_by_hands(other) && hits.next().is_none() => Some(item),
         _ => None,
+    }
+}
+
+#[test]
+fn narrow_rear_pouch_requires_an_existing_pair_and_one_full_spot() {
+    let image = |left: u32, right: u32| {
+        RgbImage::from_fn(200, 201, |x, y| {
+            if (86..96).contains(&y)
+                && ((70..70 + left).contains(&x) || (120..120 + right).contains(&x))
+            {
+                image::Rgb([210, 110, 24])
+            } else {
+                image::Rgb([248; 3])
+            }
+        })
+    };
+    let expected = detect(&image(14, 14), 0, 200).unwrap();
+    let rear = image(9, 11);
+    assert!(expected.detect_output(&rear, 0, 200, false).is_none());
+    assert!(expected.matches(expected.detect_output(&rear, 0, 200, true), true));
+    for invalid in [image(9, 9), image(0, 11), image(8, 11)] {
+        assert!(expected.detect_output(&invalid, 0, 200, true).is_none());
     }
 }
 

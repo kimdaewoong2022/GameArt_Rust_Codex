@@ -80,6 +80,21 @@ window.addEventListener("DOMContentLoaded", async () => {
       await checkFilter("수동 검수 필요", manual, "수동 검수 필요");
       await checkFilter("자동 재생성", retries, "재생성 · ");
       await checkFilter("전체", count, "");
+      const sources = query('select[aria-label="기준본과 시작 시드"]');
+      if (sources?.options.length !== 2 || !sources.options[1].textContent.includes("시드 8302")) {
+        throw new Error("incorrect starting seed group");
+      }
+      sources.selectedIndex = 1;
+      sources.dispatchEvent(new Event("change", { bubbles: true }));
+      await wait("review reference", () => query('img[alt="검수 기준본"]')?.naturalWidth > 0);
+      if (retries) {
+        const hide = query(".review-source input[type=checkbox]");
+        hide.click();
+        await wait("hide originals", () => document.querySelectorAll(".tile").length === 6);
+        await checkFilter("전체", 6, "");
+        hide.click();
+        await wait("show originals", () => document.querySelectorAll(".tile").length === count);
+      }
       const guideCheck = async (view, shape, required) => {
         const tile = Array.from(document.querySelectorAll(".tile")).find(t => t.querySelector("strong")?.textContent.includes(view));
         if (!tile) throw new Error("missing " + view);

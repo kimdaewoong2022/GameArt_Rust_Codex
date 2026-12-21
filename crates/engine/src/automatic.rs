@@ -97,8 +97,8 @@ pub(crate) fn assess(
             }
         }
     } else {
-        let (top, height, _) = silhouette(&im)?;
-        let Ok((y, len, _)) = silhouette(&out) else {
+        let (top, height, cx) = silhouette(&im)?;
+        let Ok((y, len, out_cx)) = silhouette(&out) else {
             return Ok(Some("전신 윤곽 확인 필요"));
         };
         if y.abs_diff(top * h / im.height()) >= h / 20
@@ -108,6 +108,12 @@ pub(crate) fn assess(
         }
         // The left profile may hide a weapon carried in the far (right) hand.
         let profile = j.view.contains("profile");
+        if j.mirror_rear
+            && hair::silver_share(&im, top, height, cx) >= 55
+            && hair::silver_share(&out, y, len, out_cx) < 5
+        {
+            return Ok(Some("후면의 은색 머리 또는 머리 장식 색상 확인 필요"));
+        }
         if let Some(item) = shield::detect(&im)
             && !item.visible(&out, profile, j.mirror_rear)
         {
@@ -130,7 +136,7 @@ pub(crate) fn assess(
             return Ok(Some("머리끈 색상 또는 위치 확인 필요"));
         }
         if !profile && let Some(expected) = belt::detect(&im, top, height) {
-            let actual = belt::detect(&out, y, len);
+            let actual = expected.detect_output(&out, y, len, j.mirror_rear);
             if !expected.matches(actual, j.mirror_rear) {
                 return Ok(Some("허리 장비 색상·개수·방향 확인 필요"));
             }

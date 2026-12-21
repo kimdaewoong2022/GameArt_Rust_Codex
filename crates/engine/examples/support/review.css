@@ -5,6 +5,7 @@ header p,small{color:#a9bbcb}a{color:#88cef9;font-size:.84rem}
 h2 a{float:right}section{margin:1.2rem 0;padding:1.1rem;background:#1b2834;border-radius:12px}
 .grid{display:grid;grid-template-columns:repeat(7,minmax(0,1fr));gap:10px}
 figure{margin:0}img{width:100%;aspect-ratio:2/3;object-fit:contain;border-radius:6px;background:#111b25}
+summary{cursor:pointer;color:#88cef9;font-size:.84rem}details[open]{margin-top:.4rem;border-top:1px solid #536577;padding-top:.4rem}
 figcaption{font-weight:bold}small{display:block;font-weight:normal;word-break:keep-all}
 .warn{color:#ffbb79}.attention{box-shadow:inset 4px 0 #ffbb79}
 #filter:checked~.clear{display:none}label,input{cursor:pointer}
