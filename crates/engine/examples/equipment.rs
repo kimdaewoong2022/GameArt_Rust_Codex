@@ -7,7 +7,17 @@ use support::generate;
 use uuid::Uuid;
 
 const BASE: &str = "A single original adult fantasy adventurer in a neutral standing pose facing straight towards the viewer. Show the entire body centered on a plain ivory paper background, from the top of the head to both boots, including all equipment with generous empty margins on every side. Detailed stylized painted game character art, fine dark ink outlines, clean flat colors with soft shading.";
-const CASES: [(&str, &str, &str); 13] = [
+const CASES: [(&str, &str, &str); 15] = [
+    (
+        "sunkeeper",
+        "28430",
+        "An adult sun priest with a bald head and dark brown skin, ivory robes with red trim and a broad leather belt. One upright ceremonial staff in his left hand on the RIGHT side of the image has a large ruby inside a golden sunburst with eight rays above his head. His other hand is empty.",
+    ),
+    (
+        "frostseer",
+        "28431",
+        "An adult frost seer with a short white braid, deep purple hooded cloak, grey fur collar and silver belt. Her left hand holds one tall black staff planted vertically to the RIGHT of the image with a vivid blue faceted ice crystal crown in a silver setting above her head. Her right hand hangs relaxed and empty.",
+    ),
     (
         "lancer",
         "28428",

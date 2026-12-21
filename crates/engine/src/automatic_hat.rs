@@ -2,13 +2,68 @@
 use gameart_studio::{FaceMask, PortraitCrop};
 use image::RgbImage;
 
-pub(super) fn mask(im: &RgbImage, top: u32, height: u32, crop: PortraitCrop) -> Option<FaceMask> {
+fn sampler(
+    im: &RgbImage,
+    top: u32,
+    height: u32,
+    crop: PortraitCrop,
+) -> impl Fn(i32, u32) -> [u8; 3] + Copy + '_ {
     let center = crop.x + crop.size / 2;
-    let bg = im.get_pixel(0, 0);
-    let sample = |dx: i32, dy: u32| {
+    move |dx, dy| {
         let x = (center as i64 + dx as i64 * height as i64 / 1000).clamp(0, im.width() as i64 - 1);
         im.get_pixel(x as u32, top + dy * height / 1000).0
+    }
+}
+
+// Some crowns are above the scalp on a narrow stem, without a brim.
+// Require a broad ornament, a sustained gap, and exposed skin below it.
+pub(super) fn crest(im: &RgbImage, top: u32, height: u32, crop: PortraitCrop) -> Option<FaceMask> {
+    let bg = im.get_pixel(0, 0);
+    let pixel = sampler(im, top, height, crop);
+    let span = |dy| {
+        (-85..=85)
+            .filter(|&dx| {
+                let p = pixel(dx, dy);
+                (0..3).any(|i| p[i].abs_diff(bg[i]) > 55)
+            })
+            .count()
     };
+    let ornament = (10..95).find(|&dy| span(dy) >= 46)?;
+    let gap = (ornament + 10..155).find(|&dy| (dy..dy + 8).all(|y| span(y) <= 17))?;
+    let skin = |dy| {
+        (-35..=35).filter(move |&dx| {
+            let [r, g, b] = pixel(dx, dy);
+            r > 65
+                && g > 32
+                && r.saturating_sub(g) > 14
+                && g.saturating_sub(b) > 6
+                && (r as u16) < 3 * g as u16
+        })
+    };
+    let start = (gap + 8..gap + 48).find(|&y| skin(y).count() >= 30)?;
+    if start < 95
+        || (start..start + 72)
+            .filter(|&y| skin(y).count() >= 30)
+            .count()
+            < 45
+    {
+        return None;
+    }
+    let mut offsets: Vec<_> = (start..start + 72).flat_map(skin).collect();
+    let mid = offsets.len() / 2;
+    let dx = *offsets.select_nth_unstable(mid).1;
+    let mask = FaceMask {
+        cx: (500 + dx * height as i32 / crop.size as i32) as u32,
+        cy: ((top - crop.y) * 1000 + (start + 57) * height) / crop.size,
+        rx: height * 46 / crop.size,
+        ry: height * 56 / crop.size,
+    };
+    mask.valid().then_some(mask)
+}
+
+pub(super) fn mask(im: &RgbImage, top: u32, height: u32, crop: PortraitCrop) -> Option<FaceMask> {
+    let bg = im.get_pixel(0, 0);
+    let sample = sampler(im, top, height, crop);
     let foreground = |p: [u8; 3]| (0..3).any(|i| p[i].abs_diff(bg[i]) > 55);
     let span = |dy| (-115..=115).filter(|&x| foreground(sample(x, dy))).count();
     // A narrow crown or plume widens abruptly into a brim.
@@ -54,6 +109,35 @@ pub(super) fn mask(im: &RgbImage, top: u32, height: u32, crop: PortraitCrop) -> 
 mod tests {
     use super::*;
     use image::Rgb;
+
+    #[test]
+    fn crest_keeps_the_ornament_outside_the_eye_and_mouth_edit() {
+        let crop = PortraitCrop {
+            x: 115,
+            y: 10,
+            size: 370,
+        };
+        for (stem, skin, expected) in [(4, true, true), (28, true, false), (4, false, false)] {
+            let im = RgbImage::from_fn(600, 1100, |x, y| {
+                let dx = x.abs_diff(300);
+                if (40..130).contains(&y) && dx < 43 || (130..155).contains(&y) && dx < stem {
+                    Rgb([190, 35, 46])
+                } else if skin && (155..265).contains(&y) && dx < 38 {
+                    Rgb([105, 66, 49])
+                } else {
+                    Rgb([247; 3])
+                }
+            });
+            let result = crest(&im, 40, 1000, crop);
+            assert_eq!(result.is_some(), expected);
+            if let Some(m) = result {
+                assert!(m.cy - m.ry > (130 - crop.y) * 1000 / crop.size);
+                for y in [197, 238] {
+                    assert!(m.cy.abs_diff((y - crop.y) * 1000 / crop.size) < m.ry);
+                }
+            }
+        }
+    }
 
     #[test]
     fn tall_hat_requires_a_brim_and_exposed_face() {

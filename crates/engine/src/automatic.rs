@@ -405,6 +405,9 @@ pub fn plan(studio: &Studio, pid: &str, rid: &str, version: u32, seed: u64) -> R
     let gear = isolated_props(&im, top, height);
     // Leave a sliver of a raised weapon or tassel out of the portrait edge.
     let elevated = gear.iter().any(|p| elevated_tip(p, top, h));
+    let wide_staff = matches!(gear.as_slice(),[p] if elevated && p.w>=180)
+        && !inherited.contains_key("weapon")
+        && !inherited.contains_key("weaponSide");
     let size = (height * if elevated { 34 } else { 37 } / 100).clamp(128, w);
     let x = cx.saturating_sub(size / 2).min(w - size);
     let y = top.saturating_sub(size / 12).min(h - size);
@@ -447,6 +450,11 @@ pub fn plan(studio: &Studio, pid: &str, rid: &str, version: u32, seed: u64) -> R
             let mask = if let Some(mask) = eyewear::mouth_mask(&im, crop) {
                 b["prompt"] = json!(
                     "Keep the opaque goggles and the exact framing. Express the emotion with the mouth and cheeks only."
+                );
+                mask
+            } else if let Some(mask) = hat::crest(&im, top, height, crop) {
+                b["prompt"] = json!(
+                    "Keep the exact ornament above the head and the same framing. Change only the expression below the ornament."
                 );
                 mask
             } else if let Some(mask) = hat::mask(&im, top, height, crop) {
@@ -529,13 +537,24 @@ pub fn plan(studio: &Studio, pid: &str, rid: &str, version: u32, seed: u64) -> R
         if let Some(item) = shield {
             b["locks"]["equipment"] = json!(item.equipment());
         }
-        if lower_axe || pouch.is_some() || hair_rear.is_some() || shield.is_some() {
+        if lower_axe
+            || pouch.is_some()
+            || hair_rear.is_some()
+            || shield.is_some()
+            || (wide_staff && !face)
+        {
             for view in &views[..2] {
                 let mut single: Batch = serde_json::from_value(b.clone())?;
                 single.batch_id = Uuid::new_v4().to_string();
                 single.views = vec![view.to_string()];
                 single.mirror_rear = false;
                 single.rear_patches.clear();
+                if wide_staff && *view == views[1] {
+                    single.prompt = concat!(
+                        "Turn the person to a strict left profile. Keep the staff upright, with its large ornamental head facing the viewer. ",
+                        "Show the full width of its spreading branches, the same colors, material and outline as in the original. Preserve the outfit and pose."
+                    ).into();
+                }
                 // FLUX often reads "right forearm" as viewer-right in a front view.
                 if let Some(item) = shield
                     && !item.left_arm
