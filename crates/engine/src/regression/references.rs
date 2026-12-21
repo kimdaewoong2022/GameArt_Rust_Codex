@@ -365,6 +365,7 @@ fn automatic_single_pouch_keeps_rear_instructions_out_of_other_five_jobs() {
         for (i, job) in jobs.iter().enumerate() {
             assert_eq!(job.mirror_rear, i == 2);
             assert_eq!(job.prompt.contains("plain fabric"), i == 2);
+            assert_eq!(job.prompt.contains("retain the exact outfit"), i == 0);
             assert_eq!(job.rear_patches.len(), usize::from(i == 2));
             assert_eq!(job.face_mask.is_some(), i >= 3);
         }
@@ -374,5 +375,43 @@ fn automatic_single_pouch_keeps_rear_instructions_out_of_other_five_jobs() {
                 .prompt
                 .contains(if left { "LEFT edge" } else { "RIGHT edge" })
         );
+    }
+}
+
+#[test]
+fn automatic_axe_and_belt_keep_both_locks_on_every_full_body_job() {
+    let folder = tempfile::tempdir().unwrap();
+    let (engine, pid, _) = project(folder.path());
+    let db = &engine.studio;
+    let im = image::RgbImage::from_fn(416, 608, |x, y| {
+        if (118..159).contains(&x) && (290..347).contains(&y) {
+            Rgb([190, 25, 35])
+        } else if (315..388).contains(&x) && (500..568).contains(&y) {
+            Rgb([130, 135, 140])
+        } else if (155..261).contains(&x) && (30..578).contains(&y)
+            || (342..354).contains(&x) && (300..540).contains(&y)
+        {
+            Rgb([55, 55, 55])
+        } else {
+            Rgb([249, 249, 249])
+        }
+    });
+    let src = import_reference(
+        db,
+        &pid,
+        "mixed.png",
+        &fixture(im.into(), ImageFormat::Png),
+        true,
+    )
+    .unwrap();
+    let batches = automatic::plan(db, &pid, &src.id, 1, 15).unwrap();
+    db.enqueue_character_set(&pid, batches).unwrap();
+    let jobs = db.snapshot(&pid).unwrap().jobs;
+    assert_eq!(jobs.len(), 6);
+    for (i, j) in jobs[..3].iter().enumerate() {
+        assert_eq!(j.locks["weaponSide"], "left hand");
+        assert!(j.locks["equipment"].contains("right hip"));
+        assert_eq!(j.prompt.contains("behind the heel"), i == 1);
+        assert_eq!(j.rear_patches.len(), usize::from(i == 2));
     }
 }

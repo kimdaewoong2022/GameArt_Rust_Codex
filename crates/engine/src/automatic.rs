@@ -5,6 +5,8 @@ use serde_json::json;
 use uuid::Uuid;
 #[path = "automatic_belt.rs"]
 mod belt;
+#[path = "automatic_front.rs"]
+mod front;
 
 pub(crate) fn assess(
     studio: &Studio,
@@ -60,6 +62,9 @@ pub(crate) fn assess(
             && !expected.matches(belt::detect(&out, y, len), j.mirror_rear)
         {
             return Ok(Some("허리 장비 색상·개수·방향 확인 필요"));
+        }
+        if !profile && !j.mirror_rear && front::difference(&im, &out) >= 16 {
+            return Ok(Some("정면 의상·장비 색상 또는 위치 차이"));
         }
         if let Some(a) = lowered(&im, top, height)
             && (!profile || a.patch.x >= 500)
@@ -292,6 +297,8 @@ pub fn plan(studio: &Studio, pid: &str, rid: &str, version: u32, seed: u64) -> R
     let low = lowered(&im, top, height).map(|v| v.patch);
     let mut batches = Vec::new();
     for face in [false, true] {
+        let mut lower_axe = false;
+        let mut pouch = None;
         let views = [
             "Full-body front view, facing the viewer.",
             "Full-body profile showing the character's own left side.",
@@ -329,22 +336,7 @@ pub fn plan(studio: &Studio, pid: &str, rid: &str, version: u32, seed: u64) -> R
                 "one long-handled weapon with the same broad blade pointing DOWN next to the boot, handle held at thigh level in the foreground fist, other hand empty"
             };
             b["locks"] = json!({"weapon":weapon,"weaponSide":if prop.x<500 {"right hand"} else {"left hand"}});
-            // Heel placement belongs only in the profile. Applying this to
-            // the front can introduce a second handle behind the other boot.
-            if axe && prop.x >= 500 {
-                for view in &views[..2] {
-                    let mut single: Batch = serde_json::from_value(b.clone())?;
-                    single.batch_id = Uuid::new_v4().to_string();
-                    single.views = vec![view.to_string()];
-                    single.mirror_rear = false;
-                    if *view == views[1] {
-                        single.prompt = "The visible hand grips the axe. Its blade touches the ground just behind the heel.".into();
-                    }
-                    studio.preview(pid, &single)?;
-                    batches.push(single);
-                }
-                b["views"] = json!([views[2]]);
-            }
+            lower_axe = axe && prop.x >= 500;
             if gameart_studio::rear_aspect_fits(w, h, ow, oh) {
                 b["rearPatches"] = json!([prop]);
             }
@@ -360,17 +352,35 @@ pub fn plan(studio: &Studio, pid: &str, rid: &str, version: u32, seed: u64) -> R
                 && gameart_studio::rear_aspect_fits(w, h, ow, oh)
                 && let Some(patch) = item.patch(top, height, h)
             {
-                let mut front_side: Batch = serde_json::from_value(b.clone())?;
-                front_side.batch_id = Uuid::new_v4().to_string();
-                front_side.views.truncate(2);
-                front_side.mirror_rear = false;
-                studio.preview(pid, &front_side)?;
-                batches.push(front_side);
-                let (prompt, equipment) = item.rear_prompt();
-                b["views"] = json!([views[2]]);
+                pouch = Some(item.rear_prompt());
+                b["rearPatches"] = json!([patch]);
+            }
+        }
+        // Keep angle-specific directions separate while inheriting the same
+        // equipment for every view. A heel cue on the front can add a handle.
+        if lower_axe || pouch.is_some() {
+            for view in &views[..2] {
+                let mut single: Batch = serde_json::from_value(b.clone())?;
+                single.batch_id = Uuid::new_v4().to_string();
+                single.views = vec![view.to_string()];
+                single.mirror_rear = false;
+                single.rear_patches.clear();
+                if lower_axe && *view == views[1] {
+                    single.prompt = "The visible hand grips the axe. Its blade touches the ground just behind the heel.".into();
+                }
+                if *view == views[0]
+                    && let Some((_, equipment)) = &pouch
+                {
+                    single.prompt = "Full length front view, retain the exact outfit and all details of this illustration.".into();
+                    single.locks.insert("equipment".into(), equipment.clone());
+                }
+                studio.preview(pid, &single)?;
+                batches.push(single);
+            }
+            b["views"] = json!([views[2]]);
+            if let Some((prompt, equipment)) = pouch {
                 b["prompt"] = json!(prompt);
                 b["locks"]["equipment"] = json!(equipment);
-                b["rearPatches"] = json!([patch]);
             }
         }
         let batch = serde_json::from_value(b)?;
