@@ -175,6 +175,12 @@ pub(crate) fn assess(
             let [b] = found.as_slice() else {
                 return Ok(Some("긴 장비 수 또는 위치 차이"));
             };
+            if profile
+                && extra_shaft(&out, y, len, b.x < 500)
+                && !extra_shaft(&im, top, height, a.x < 500)
+            {
+                return Ok(Some("지팡이 반대편에 추가 자루가 있는지 확인 필요"));
+            }
             let swapped = (a.x * 2 + a.w < 1000) != (b.x * 2 + b.w < 1000);
             if !profile && swapped != j.mirror_rear {
                 return Ok(Some("긴 장비 좌우 불일치"));
@@ -239,6 +245,77 @@ pub fn props(im: &RgbImage) -> Result<Vec<gameart_studio::RearPatch>> {
 
 fn elevated_tip(p: &gameart_studio::RearPatch, top: u32, h: u32) -> bool {
     p.y + 100 < top * 1000 / h
+}
+
+// A second diagonal shaft may emerge from the skirt on the side opposite
+// an upright staff. Track a narrow, isolated stroke sloping outwards.
+fn extra_shaft(im: &RgbImage, top: u32, height: u32, right: bool) -> bool {
+    let w = im.width();
+    let bg = im.get_pixel(0, 0);
+    let mut run = 0;
+    let mut previous = 0;
+    let mut first = 0;
+    for step in 92..168 {
+        let y = top + height * step / 200;
+        let mut ink = (0..w / 2).filter(|&i| {
+            let p = im.get_pixel(if right { w - 1 - i } else { i }, y);
+            (0..3).any(|k| p[k].abs_diff(bg[k]) > 55)
+        });
+        let Some(start) = ink.next() else {
+            run = 0;
+            continue;
+        };
+        let mut end = start;
+        let gap = ink.any(|i| {
+            if i - end > w / 40 {
+                return true;
+            }
+            end = i;
+            false
+        });
+        if !gap || start > w * 39 / 100 || !(w / 100..=w / 12).contains(&(end - start + 1)) {
+            run = 0;
+            continue;
+        }
+        let center = (start + end) / 2;
+        if run == 0 || center > previous + 1 || previous > center + w / 30 {
+            first = center;
+            run = 0;
+        }
+        run += 1;
+        previous = center;
+        if run >= 12 && first > center + w / 7 {
+            return true;
+        }
+    }
+    false
+}
+
+#[test]
+fn diagonal_second_shaft_is_distinct_from_a_vertical_staff_or_short_trim() {
+    let sample = |slope: u32, length: u32| {
+        RgbImage::from_fn(400, 600, |x, y| {
+            let edge = 150 - slope * y.saturating_sub(340).min(45);
+            if (160..240).contains(&x)
+                || ((340..340 + length).contains(&y) && (edge..edge + 12).contains(&x))
+            {
+                image::Rgb([46; 3])
+            } else {
+                image::Rgb([245; 3])
+            }
+        })
+    };
+    let shaft = sample(2, 45);
+    assert!(extra_shaft(&shaft, 0, 600, false));
+    assert!(!extra_shaft(&shaft, 0, 600, true));
+    assert!(extra_shaft(
+        &image::imageops::flip_horizontal(&shaft),
+        0,
+        600,
+        true
+    ));
+    assert!(!extra_shaft(&sample(0, 45), 0, 600, false));
+    assert!(!extra_shaft(&sample(2, 25), 0, 600, false));
 }
 
 fn isolated_props(im: &RgbImage, top: u32, height: u32) -> Vec<gameart_studio::RearPatch> {
@@ -549,10 +626,17 @@ pub fn plan(studio: &Studio, pid: &str, rid: &str, version: u32, seed: u64) -> R
                 single.mirror_rear = false;
                 single.rear_patches.clear();
                 if wide_staff && *view == views[1] {
-                    single.prompt = concat!(
-                        "Turn the person to a strict left profile. Keep the staff upright, with its large ornamental head facing the viewer. ",
-                        "Show the full width of its spreading branches, the same colors, material and outline as in the original. Preserve the outfit and pose."
-                    ).into();
+                    single.prompt = format!(
+                        concat!(
+                            "Turn the person to a strict left profile. Keep the staff upright, with its large ornamental head facing the viewer. ",
+                            "Show the full width of its spreading branches, the same colors, material and outline as in the original. {}"
+                        ),
+                        if gear[0].x >= 500 {
+                            "The near hand holds it on the LEFT edge of the image."
+                        } else {
+                            "Preserve the outfit and pose."
+                        }
+                    );
                 }
                 // FLUX often reads "right forearm" as viewer-right in a front view.
                 if let Some(item) = shield

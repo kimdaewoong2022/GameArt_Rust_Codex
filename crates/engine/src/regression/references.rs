@@ -380,6 +380,37 @@ fn upload_mismatch_never_falls_back_to_text_or_submits_a_prompt() {
 }
 
 #[test]
+fn wide_staff_profile_directs_only_the_visible_arm_forward() {
+    for left in [true, false] {
+        let folder = tempfile::tempdir().unwrap();
+        let (engine, pid, _) = project(folder.path());
+        let db = &engine.studio;
+        let im = image::RgbImage::from_fn(416, 608, |x, y| {
+            let u = if left { 415 - x } else { x };
+            if ((18..102).contains(&u) && (6..65).contains(&y))
+                || ((55..65).contains(&u) && (65..578).contains(&y))
+                || ((155..261).contains(&x) && (100..578).contains(&y))
+            {
+                Rgb([70; 3])
+            } else {
+                Rgb([249; 3])
+            }
+        });
+        let data = fixture(im.into(), ImageFormat::Png);
+        let src = import_reference(db, &pid, "staff.png", &data, true).unwrap();
+        db.enqueue_character_set(&pid, automatic::plan(db, &pid, &src.id, 1, 15).unwrap())
+            .unwrap();
+        let jobs = db.snapshot(&pid).unwrap().jobs;
+        assert_eq!(jobs.len(), 6);
+        for (i, job) in jobs.iter().enumerate() {
+            assert_eq!(job.prompt.contains("spreading branches"), i == 1);
+            assert_eq!(job.prompt.contains("near hand holds it"), i == 1 && left);
+            assert_eq!(job.rear_patches.len(), usize::from(i == 2));
+        }
+    }
+}
+
+#[test]
 fn automatic_single_pouch_keeps_rear_instructions_out_of_other_five_jobs() {
     for left in [true, false] {
         let folder = tempfile::tempdir().unwrap();

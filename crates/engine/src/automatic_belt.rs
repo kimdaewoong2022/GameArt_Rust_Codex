@@ -69,6 +69,21 @@ impl Spot {
 }
 
 impl Belt {
+    // Warm skin shadows can qualify as red even on both hands. Only
+    // disambiguate when each smaller spot lies below and outside a pouch.
+    fn flanked_by_hands(self, other: Self) -> bool {
+        let outside = |pouch: Option<Spot>, hand: Option<Spot>| {
+            let (Some(p), Some(h)) = (pouch, hand) else {
+                return false;
+            };
+            h.area * 2 < p.area
+                && h.dx / h.area >= (p.dx / p.area + 10).max(36)
+                && h.y / h.area >= p.y / p.area + 8
+                && h.y / h.area >= 100
+        };
+        other.color == "red" && outside(self.left, other.left) && outside(self.right, other.right)
+    }
+
     pub fn opposite_case(self, cases: [bool; 2]) -> Option<&'static str> {
         match (self.left.is_some(), self.right.is_some(), cases) {
             (true, false, [true, false]) => Some("right"),
@@ -256,7 +271,31 @@ pub(super) fn detect(im: &RgbImage, top: u32, height: u32) -> Option<Belt> {
             })
         });
     let item = hits.next()?;
-    hits.next().is_none().then_some(item)
+    match hits.next() {
+        None => Some(item),
+        Some(other) if item.flanked_by_hands(other) && hits.next().is_none() => Some(item),
+        _ => None,
+    }
+}
+
+#[test]
+fn large_fingertip_shadows_do_not_hide_a_pair_of_pouches() {
+    let sample = |start| {
+        RgbImage::from_fn(200, 201, |x, y| {
+            let dx = x.abs_diff(100);
+            if (14..34).contains(&dx) && (86..106).contains(&y) {
+                image::Rgb([20, 80, 200])
+            } else if (39..50).contains(&dx) && (start..start + 15).contains(&y) {
+                image::Rgb([158, 89, 75])
+            } else {
+                image::Rgb([248; 3])
+            }
+        })
+    };
+    let expected = detect(&sample(160), 0, 200).unwrap();
+    assert_eq!(detect(&sample(99), 0, 200), Some(expected));
+    // Two different accessory colours at belt height remain ambiguous.
+    assert!(detect(&sample(86), 0, 200).is_none());
 }
 
 #[test]
