@@ -57,11 +57,19 @@ pub(crate) fn assess(
         }
         // The left profile may hide a weapon carried in the far (right) hand.
         let profile = j.view.contains("profile");
-        if !profile
-            && let Some(expected) = belt::detect(&im, top, height)
-            && !expected.matches(belt::detect(&out, y, len), j.mirror_rear)
-        {
-            return Ok(Some("허리 장비 색상·개수·방향 확인 필요"));
+        if !profile && let Some(expected) = belt::detect(&im, top, height) {
+            if !expected.matches(belt::detect(&out, y, len), j.mirror_rear) {
+                return Ok(Some("허리 장비 색상·개수·방향 확인 필요"));
+            }
+            let mut cases = belt::thigh_cases(&im, top, height);
+            if expected.opposite_case(cases).is_some() {
+                if j.mirror_rear {
+                    cases.reverse();
+                }
+                if belt::thigh_cases(&out, y, len) != cases {
+                    return Ok(Some("허벅지 장비 수 또는 방향 확인 필요"));
+                }
+            }
         }
         if !profile && !j.mirror_rear && front::difference(&im, &out) >= 16 {
             return Ok(Some("정면 의상·장비 색상 또는 위치 차이"));
@@ -352,7 +360,7 @@ pub fn plan(studio: &Studio, pid: &str, rid: &str, version: u32, seed: u64) -> R
                 && gameart_studio::rear_aspect_fits(w, h, ow, oh)
                 && let Some(patch) = item.patch(top, height, h)
             {
-                pouch = Some(item.rear_prompt());
+                pouch = Some(item.rear_prompt(belt::thigh_cases(&im, top, height)));
                 b["rearPatches"] = json!([patch]);
             }
         }

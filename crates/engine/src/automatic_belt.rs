@@ -1,6 +1,38 @@
 //! Conservative estimates for distinctively coloured hip accessories on plain paper.
 use image::RgbImage;
 
+// A narrow dark-brown vertical attachment against light trousers below
+// the hand. Sample each edge separately so a mirrored duplicate is visible.
+pub(super) fn thigh_cases(im: &RgbImage, top: u32, height: u32) -> [bool; 2] {
+    let w = im.width();
+    [false, true].map(|right| {
+        let mut columns = [0u32; 100];
+        for row in 118..140 {
+            let y = top + height * row / 200;
+            let sample = |i: u32| {
+                let x = w * i / 200;
+                im.get_pixel(if right { w - 1 - x } else { x }, y).0
+            };
+            let brown = |[r, g, b]: [u8; 3]| {
+                (50..155).contains(&r)
+                    && r.saturating_sub(g) >= 16
+                    && g.saturating_sub(b) >= 4
+                    && r.saturating_sub(b) < 90
+            };
+            for i in 64..86 {
+                if !brown(sample(i)) {
+                    continue;
+                }
+                let [r, g, b] = sample(i + 10);
+                if r > 155 && g > 140 && b > 115 && r.abs_diff(b) < 85 {
+                    columns[i as usize] += 1;
+                }
+            }
+        }
+        columns.iter().filter(|&&n| n >= 9).count() >= 2 || columns.iter().any(|&n| n >= 10)
+    })
+}
+
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub(super) struct Belt {
     color: &'static str,
@@ -37,6 +69,13 @@ impl Spot {
 }
 
 impl Belt {
+    pub fn opposite_case(self, cases: [bool; 2]) -> Option<&'static str> {
+        match (self.left.is_some(), self.right.is_some(), cases) {
+            (true, false, [true, false]) => Some("right"),
+            (false, true, [false, true]) => Some("left"),
+            _ => None,
+        }
+    }
     // Avoid covering a hand or a jacket with a sparse or scattered patch.
     pub fn patch(self, top: u32, height: u32, canvas: u32) -> Option<gameart_studio::RearPatch> {
         let spot = match (self.left, self.right) {
@@ -84,18 +123,28 @@ impl Belt {
     }
 
     // Only used when a single compact attachment is protected by a patch.
-    pub fn rear_prompt(self) -> (String, String) {
+    pub fn rear_prompt(self, cases: [bool; 2]) -> (String, String) {
         let (edge, hip) = if self.left.is_some() {
             ("LEFT", "left")
         } else {
             ("RIGHT", "right")
         };
+        let equipment = format!("single {} pouch at {hip} hip", self.color);
+        if let Some(side) = self.opposite_case(cases) {
+            return (
+                format!(
+                    "Back view of the same person. Keep the single brown tool sheath on the same leg and retain the contrasting {} pouch at the opposite hip.",
+                    self.color
+                ),
+                format!("{equipment}, single brown sheath on {side} thigh"),
+            );
+        }
         (
             format!(
                 "Same full figure from behind. Exactly one {} pouch beside the hand at the {edge} edge of the waist. The other side is plain fabric.",
                 self.color
             ),
-            format!("single {} pouch at {hip} hip", self.color),
+            equipment,
         )
     }
 
@@ -217,7 +266,7 @@ fn belt_side_is_anatomical_and_clothing_is_excluded() {
     }
     let a = detect(&im, 0, 199).unwrap();
     assert!(a.prompt().contains("left hip"));
-    assert!(a.rear_prompt().0.contains("LEFT edge"));
+    assert!(a.rear_prompt([false; 2]).0.contains("LEFT edge"));
     let patch = a.patch(0, 199, 200).unwrap();
     assert!(patch.x > 500 && patch.valid());
     for y in 85..116 {
@@ -233,7 +282,13 @@ fn belt_side_is_anatomical_and_clothing_is_excluded() {
     let displaced = detect(&shifted, 0, 199);
     assert!(displaced.is_some() && !a.matches(displaced, false));
     let mirrored = detect(&image::imageops::flip_horizontal(&im), 0, 199);
-    assert!(mirrored.unwrap().rear_prompt().1.contains("right hip"));
+    assert!(
+        mirrored
+            .unwrap()
+            .rear_prompt([false; 2])
+            .1
+            .contains("right hip")
+    );
     assert!(a.matches(mirrored, true));
     assert!(!a.matches(mirrored, false));
     for y in 87..110 {
@@ -249,4 +304,44 @@ fn belt_side_is_anatomical_and_clothing_is_excluded() {
         }
     }
     assert_eq!(detect(&im, 0, 199), None);
+}
+
+#[test]
+fn secondary_case_requires_an_opposite_pouch_and_a_vertical_run() {
+    let mut im = RgbImage::from_pixel(200, 200, image::Rgb([241; 3]));
+    for y in 88..108 {
+        for x in 115..133 {
+            im.put_pixel(x, y, image::Rgb([30, 53, 170]));
+        }
+    }
+    for y in 120..125 {
+        for x in 70..75 {
+            im.put_pixel(x, y, image::Rgb([105, 66, 42]));
+        }
+    }
+    assert_eq!(thigh_cases(&im, 0, 199), [false, false]);
+    for y in 125..137 {
+        for x in 70..75 {
+            im.put_pixel(x, y, image::Rgb([105, 66, 42]));
+        }
+    }
+    let cases = thigh_cases(&im, 0, 199);
+    assert_eq!(cases, [true, false]);
+    let belt = detect(&im, 0, 199).unwrap();
+    let (prompt, lock) = belt.rear_prompt(cases);
+    assert!(prompt.contains("blue pouch") && lock.contains("right thigh"));
+    assert!(belt.opposite_case([false, true]).is_none());
+    let mirror = image::imageops::flip_horizontal(&im);
+    let reverse = detect(&mirror, 0, 199).unwrap();
+    assert_eq!(
+        reverse.opposite_case(thigh_cases(&mirror, 0, 199)),
+        Some("left")
+    );
+    for y in 120..137 {
+        for x in 125..130 {
+            im.put_pixel(x, y, image::Rgb([105, 66, 42]));
+        }
+    }
+    assert_eq!(thigh_cases(&im, 0, 199), [true, true]);
+    assert!(belt.opposite_case([true, true]).is_none());
 }
