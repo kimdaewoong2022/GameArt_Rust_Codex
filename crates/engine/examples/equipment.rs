@@ -1,0 +1,53 @@
+//! Generate isolated, reproducible front views for automatic equipment tests.
+mod support;
+use anyhow::{Result, ensure};
+use gameart_engine::Engine;
+use serde_json::json;
+use support::generate;
+use uuid::Uuid;
+
+const BASE: &str = "A single original adult fantasy adventurer in a neutral standing pose facing straight towards the viewer. Show the entire body centered on a plain ivory paper background, from the top of the head to both boots, including all equipment with generous empty margins on every side. Detailed stylized painted game character art, fine dark ink outlines, clean flat colors with soft shading.";
+const CASES: [(&str, &str, &str); 3] = [
+    (
+        "courier",
+        "28417",
+        "An adult courier with dark curly hair, blue jacket, white trousers, black boots. One large bright red rectangular leather pouch with a gold buckle on the left hip on the RIGHT of the image. Both hands relaxed and empty.",
+    ),
+    (
+        "medic",
+        "28418",
+        "An adult field medic, long auburn hair, round spectacles, a cream tunic with dark green trim, dark green pants and boots. One bright blue medical case with a white flower emblem hanging from the belt at the right hip on the LEFT of the picture. Empty hands.",
+    ),
+    (
+        "ranger",
+        "28419",
+        "An adult ranger with short silver hair, dark green coat, brown leather boots and two matching orange utility belt pouches with brass clasps, one on each hip. Relaxed arms with empty hands.",
+    ),
+];
+fn main() -> Result<()> {
+    let path = std::env::current_dir()?
+        .join(".local/equipment")
+        .join(Uuid::new_v4().to_string());
+    std::fs::create_dir_all(&path)?;
+    println!("{}", path.display());
+    let engine = Engine::open(&path)?;
+    ensure!(engine.diagnose(engine.settings())?.ready);
+    let db = &engine.studio;
+    for (name, seed, description) in CASES {
+        let pid = db.create_project(serde_json::from_value(json!({
+            "name":name,"genre":"adventure","aspect":"16:9",
+            "style":{"palette":"ochre","line":"ink","detail":"paper","lighting":"soft","exclusions":"logos"}
+        }))?)?.id;
+        println!("CASE {name} {pid}");
+        let parent = generate(
+            &engine,
+            &pid,
+            json!({"width":832,"height":1216,"views":[""],"seeds":[seed],
+            "prompt":format!("{BASE} {description}")}),
+        )?
+        .remove(0);
+
+        println!("PNG {}", db.image_path(&pid, &parent.id)?.display());
+    }
+    Ok(())
+}

@@ -3,6 +3,8 @@ use gameart_studio::{Batch, Studio};
 use image::RgbImage;
 use serde_json::json;
 use uuid::Uuid;
+#[path = "automatic_belt.rs"]
+mod belt;
 
 pub(crate) fn assess(
     studio: &Studio,
@@ -53,6 +55,12 @@ pub(crate) fn assess(
         }
         // The left profile may hide a weapon carried in the far (right) hand.
         let profile = j.view.contains("profile");
+        if !profile
+            && let Some(expected) = belt::detect(&im, top, height)
+            && !expected.matches(belt::detect(&out, y, len), j.mirror_rear)
+        {
+            return Ok(Some("허리 장비 색상·개수·방향 확인 필요"));
+        }
         if let Some(a) = lowered(&im, top, height)
             && (!profile || a.patch.x >= 500)
         {
@@ -339,6 +347,20 @@ pub fn plan(studio: &Studio, pid: &str, rid: &str, version: u32, seed: u64) -> R
             }
             if gameart_studio::rear_aspect_fits(w, h, ow, oh) {
                 b["rearPatches"] = json!([prop]);
+            }
+        }
+        if !face
+            && !inherited.contains_key("equipment")
+            && !inherited.contains_key("orientation")
+            && let Some(item) = belt::detect(&im, top, height)
+        {
+            b["locks"]["equipment"] = json!(item.prompt());
+            if gear.is_empty()
+                && low.is_none()
+                && gameart_studio::rear_aspect_fits(w, h, ow, oh)
+                && let Some(patch) = item.patch(top, height, h)
+            {
+                b["rearPatches"] = json!([patch]);
             }
         }
         let batch = serde_json::from_value(b)?;
