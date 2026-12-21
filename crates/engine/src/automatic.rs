@@ -9,6 +9,8 @@ mod belt;
 mod eyewear;
 #[path = "automatic_front.rs"]
 mod front;
+#[path = "automatic_hair.rs"]
+mod hair;
 
 pub(crate) fn assess(
     studio: &Studio,
@@ -59,6 +61,11 @@ pub(crate) fn assess(
         }
         // The left profile may hide a weapon carried in the far (right) hand.
         let profile = j.view.contains("profile");
+        if let Some(tie) = hair::detect(&im, top, height)
+            && !tie.visible(&out, y, len)
+        {
+            return Ok(Some("머리끈 색상 또는 위치 확인 필요"));
+        }
         if !profile && let Some(expected) = belt::detect(&im, top, height) {
             if !expected.matches(belt::detect(&out, y, len), j.mirror_rear) {
                 return Ok(Some("허리 장비 색상·개수·방향 확인 필요"));
@@ -301,6 +308,7 @@ pub fn plan(studio: &Studio, pid: &str, rid: &str, version: u32, seed: u64) -> R
     let gear = props(&im)?;
     let low = lowered(&im, top, height).map(|v| v.patch);
     let waist = belt::detect(&im, top, height);
+    let tie = hair::detect(&im, top, height);
     // Mentioning a weapon on an unarmed reference can add a sword.
     let prompt = if gear.is_empty()
         && low.is_none()
@@ -318,6 +326,7 @@ pub fn plan(studio: &Studio, pid: &str, rid: &str, version: u32, seed: u64) -> R
     let mut batches = Vec::new();
     for face in [false, true] {
         let mut lower_axe = false;
+        let mut hair_rear = None;
         let mut pouch = None;
         let views = [
             "Full-body front view, facing the viewer.",
@@ -384,9 +393,23 @@ pub fn plan(studio: &Studio, pid: &str, rid: &str, version: u32, seed: u64) -> R
                 b["rearPatches"] = json!([patch]);
             }
         }
+        if !face
+            && !inherited.contains_key("hair")
+            && !inherited.contains_key("headwear")
+            && let Some(tie) = tie
+        {
+            b["locks"]["hair"] = json!(format!(
+                "long high black ponytail with a thin {} tie",
+                tie.name()
+            ));
+            hair_rear = Some(format!(
+                "Show the same person from behind. The high ponytail is tied with a {} cord just like the reference. Keep the original hairstyle, clothing and equipment.",
+                tie.name()
+            ));
+        }
         // Keep angle-specific directions separate while inheriting the same
         // equipment for every view. A heel cue on the front can add a handle.
-        if lower_axe || pouch.is_some() {
+        if lower_axe || pouch.is_some() || hair_rear.is_some() {
             for view in &views[..2] {
                 let mut single: Batch = serde_json::from_value(b.clone())?;
                 single.batch_id = Uuid::new_v4().to_string();
@@ -409,6 +432,8 @@ pub fn plan(studio: &Studio, pid: &str, rid: &str, version: u32, seed: u64) -> R
             if let Some((prompt, equipment)) = pouch {
                 b["prompt"] = json!(prompt);
                 b["locks"]["equipment"] = json!(equipment);
+            } else if let Some(prompt) = hair_rear {
+                b["prompt"] = json!(prompt);
             }
         }
         let batch = serde_json::from_value(b)?;
