@@ -17,7 +17,8 @@ SELECT j.id, j.batch_id, r.version, r.kind, r.mode, j.view, j.seed_text, j.promp
        coalesce(json_extract(r.batch_json,'$.mirrorRear'),0),
        json_extract(r.batch_json,'$.faceMask'),
        coalesce(json_extract(r.batch_json,'$.rearPatches'),'[]'),
-       (SELECT coalesce(verdict,'검사 대기') FROM character_checks WHERE job_id=j.id)
+       (SELECT coalesce(verdict,'검사 대기') FROM character_checks WHERE job_id=j.id),
+       (SELECT retry_of FROM character_checks WHERE job_id=j.id)
 FROM jobs j JOIN recipes r ON r.batch_id=j.batch_id LEFT JOIN assets a ON a.job_id=j.id
 LEFT JOIN attempts t ON t.job_id=j.id AND t.attempt_no=j.attempt AND j.state!='queued'
 LEFT JOIN attempt_metrics m ON m.attempt_id=t.id
@@ -85,6 +86,7 @@ fn read_job(row: &Row<'_>) -> Result<Job> {
         scene: serde_json::from_str(&row.get::<_, String>(27)?)?,
         trashed_at: row.get(28)?,
         quality: row.get(33)?,
+        retry_of: row.get(34)?,
         output: row
             .get::<_, Option<String>>(15)?
             .as_deref()

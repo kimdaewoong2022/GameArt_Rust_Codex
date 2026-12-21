@@ -55,6 +55,7 @@ function Comparison({ job, snapshot, src }: { job: Job; snapshot: Snapshot; src:
   const [overlay, setOverlay] = useState(false);
   const [opacity, setOpacity] = useState(50);
   const candidates = snapshot.jobs.filter(j => successful(j) && j.id !== job.id);
+  const pair = candidates.find(j => j.id === job.retryOf || j.retryOf === job.id);
   const guide = other === "guide" && !!hasGuide;
   const reference = (other === "reference" || guide) && !!job.referenceId;
   const selected = reference || candidates.some(j => j.id === other) ? other : "";
@@ -68,7 +69,8 @@ function Comparison({ job, snapshot, src }: { job: Job; snapshot: Snapshot; src:
         <option value="">비교할 이미지 선택</option>
         {hasGuide && <option value="guide">{job.portraitCrop ? "표정 참조 영역" : "후면용 좌우 반전 참조"}{layered ? "" : " · 오른쪽"}</option>}
         {job.referenceId && <option value="reference">이 작업의 참조 이미지{layered ? "" : " · 오른쪽"}</option>}
-        {candidates.map(j => <option key={j.id} value={j.id}>{jobName(j)} · {j.seed} · {j.id.slice(0, 8)}</option>)}
+        {pair && <option value={pair.id}>{job.retryOf ? "재생성 전 원본" : "자동 재생성 결과"} · 시드 {pair.seed} · {pair.quality}</option>}
+        {candidates.filter(j => j !== pair).map(j => <option key={j.id} value={j.id}>{jobName(j)} · {j.seed} · {j.id.slice(0, 8)}</option>)}
       </select>
       <label className="flex"><input type="checkbox" checked={!!selected && overlay} disabled={!selected}
         onChange={e => setOverlay(e.target.checked)} />겹쳐 보기</label>
@@ -228,6 +230,7 @@ function ReviewDetail({ snapshot, job, close, reuse, changed, derive, move }: Vi
           {(error || image.error) && <p className="danger" role="alert">{error || image.error}</p>}
           {busy && <LoaderCircle className="spin" />}
           {notice && <p role="status" className="ok">{notice}</p>}
+          {tab === "검수" && job.quality && <p>자동 검사 · {job.quality}</p>}
           {tab === "생성 이력" && <History projectId={projectId} job={job} reuse={reuse} />}
           {tab === "권리" && <RightsPanel projectId={projectId} jobId={job.id} changed={changed} operating={setBusy} />}
           {tab === "검수" && <form className="stack" onSubmit={e => {

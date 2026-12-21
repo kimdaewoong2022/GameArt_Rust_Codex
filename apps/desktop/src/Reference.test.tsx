@@ -148,3 +148,28 @@ it("compares an edited output to the reference and shows the saved PNG digest", 
   click("생성 이력");
   await screen.findByText(reference.sha256);
 });
+
+it("compares the exact retry with its original and hides trashed siblings", async () => {
+  const job: Job = {
+    id: "original", batchId: "set", mode: "real", kind: "character", version: 1,
+    width: 832, height: 1216, prompt: "profile", view: "profile", seed: "12", state: "succeeded",
+    sequence: 1, attempt: 1, createdAt: 1, error: null, quality: "재생성 등록 · 구도", output: {
+      width: 832, height: 1216, sha256: "b", modelHash: "c", graphHash: "d", serverVersion: "local", elapsedMs: 42,
+    },
+  };
+  const retry = { ...job, id: "second", seed: "13", retryOf: job.id, quality: "기초 검사 통과" };
+  vi.spyOn(api, "reviews").mockResolvedValue([]);
+  vi.spyOn(api, "image").mockResolvedValue(src);
+  const show = (current: Job, jobs: Job[]) => <Viewer key={current.id} snapshot={{ project, jobs, paused: false }}
+    job={current} close={vi.fn()} changed={vi.fn()} reuse={vi.fn()} />;
+  const { rerender } = render(show(job, [job, retry]));
+  expect(screen.getByText("자동 검사 · 재생성 등록 · 구도")).toBeTruthy();
+  expect(screen.getByRole("option", { name: /자동 재생성 결과/ }).getAttribute("value")).toBe(retry.id);
+  fireEvent.change(screen.getByLabelText("비교할 이미지"), { target: { value: retry.id } });
+  await screen.findByAltText("비교 이미지");
+  rerender(show(retry, [job, retry]));
+  expect(screen.getByRole("option", { name: /재생성 전 원본/ }).getAttribute("value")).toBe(job.id);
+  rerender(show(retry, [{ ...job, trashedAt: 10 }, retry]));
+  expect(screen.queryByRole("option", { name: /재생성 전 원본/ })).toBeNull();
+  await screen.findByAltText("검수 이미지");
+});

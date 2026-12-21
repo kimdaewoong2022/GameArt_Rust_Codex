@@ -118,6 +118,7 @@ export interface Job extends Omit<Batch, "views" | "seeds" | "excluded"> {
   reducedFrom?: string | null;
   latestReviewStatus?: ReviewInput["status"] | null;
   quality?: string | null;
+  retryOf?: string | null;
   trashedAt?: number | null;
 }
 export interface Snapshot {

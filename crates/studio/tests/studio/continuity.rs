@@ -439,6 +439,7 @@ fn automatic_checks_are_atomic_and_retry_only_once() {
     }
     let next = finish_next(&studio, &pid);
     assert_eq!(next.seed, "0");
+    assert_eq!(next.retry_of.as_ref(), Some(&j.id));
     assert_eq!(next.view, j.view);
     studio
         .record_check(&pid, &next.id, Ok(Some("구도")))

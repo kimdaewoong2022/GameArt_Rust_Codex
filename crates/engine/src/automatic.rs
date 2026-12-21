@@ -241,6 +241,23 @@ fn lowered(im: &RgbImage, top: u32, height: u32) -> Option<LowerWeapon> {
     found
 }
 
+// Only specialise a broad low head when it has a sizeable grey blade.
+fn metallic_head(im: &RgbImage, patch: gameart_studio::RearPatch) -> bool {
+    let (w, h) = im.dimensions();
+    let x = patch.x * w / 1000;
+    let y = (patch.y + patch.h / 2) * h / 1000;
+    let width = patch.w * w / 1000;
+    let height = patch.h * h / 2000;
+    let grey = (y..y + height)
+        .flat_map(|row| (x..x + width).map(move |col| im.get_pixel(col, row)))
+        .filter(|p| {
+            let [r, g, b] = p.0;
+            (70..=205).contains(&g) && r.abs_diff(g) < 22 && b.abs_diff(g) < 22
+        })
+        .count();
+    grey > 0 && grey * 5 > width as usize * height as usize
+}
+
 pub fn plan(studio: &Studio, pid: &str, rid: &str, version: u32, seed: u64) -> Result<Vec<Batch>> {
     let (source, bytes) = crate::reference::checked(studio, pid, rid)?;
     let inherited = source
@@ -294,7 +311,32 @@ pub fn plan(studio: &Studio, pid: &str, rid: &str, version: u32, seed: u64) -> R
             && !inherited.contains_key("weapon")
             && !inherited.contains_key("weaponSide")
         {
-            b["locks"] = json!({"weapon":"one long-handled weapon with the same broad blade pointing DOWN next to the boot, handle held at thigh level in the foreground fist, other hand empty","weaponSide":if prop.x<500 {"right hand"} else {"left hand"}});
+            let axe = metallic_head(&im, prop);
+            let weapon = if axe {
+                b["prompt"] = json!(
+                    "Keep the exact same character, face, hairstyle, outfit, colors and equipment attachment points. Preserve the original illustration style."
+                );
+                "one long wooden battle axe with a broad blade pointing DOWN next to the boot, handle held at thigh level"
+            } else {
+                "one long-handled weapon with the same broad blade pointing DOWN next to the boot, handle held at thigh level in the foreground fist, other hand empty"
+            };
+            b["locks"] = json!({"weapon":weapon,"weaponSide":if prop.x<500 {"right hand"} else {"left hand"}});
+            // Heel placement belongs only in the profile. Applying this to
+            // the front can introduce a second handle behind the other boot.
+            if axe && prop.x >= 500 {
+                for view in &views[..2] {
+                    let mut single: Batch = serde_json::from_value(b.clone())?;
+                    single.batch_id = Uuid::new_v4().to_string();
+                    single.views = vec![view.to_string()];
+                    single.mirror_rear = false;
+                    if *view == views[1] {
+                        single.prompt = "The visible hand grips the axe. Its blade touches the ground just behind the heel.".into();
+                    }
+                    studio.preview(pid, &single)?;
+                    batches.push(single);
+                }
+                b["views"] = json!([views[2]]);
+            }
             if gameart_studio::rear_aspect_fits(w, h, ow, oh) {
                 b["rearPatches"] = json!([prop]);
             }
@@ -357,13 +399,20 @@ fn lowered_weapon_requires_both_a_thin_shaft_and_broad_head_on_one_side() {
     }
     assert!(lowered(&im, 50, 500).unwrap().grip);
     let a = lowered(&im, 50, 500).unwrap().patch;
+    assert!(!metallic_head(&im, a));
+    for y in 480..547 {
+        for x in 305..376 {
+            im.put_pixel(x, y, image::Rgb([128, 133, 143]));
+        }
+    }
+    assert!(metallic_head(&im, a));
     assert!(a.x > 500 && a.x + a.w >= 940 && a.y + a.h >= 911);
     let mirror = image::imageops::flip_horizontal(&im);
     let b = lowered(&mirror, 50, 500).unwrap().patch;
     assert!(b.x < 500 && b.w == a.w);
     for (x, y, p) in mirror.enumerate_pixels() {
-        if *p == dark {
-            im.put_pixel(x, y, dark);
+        if *p != image::Rgb([250; 3]) {
+            im.put_pixel(x, y, *p);
         }
     }
     assert!(lowered(&im, 50, 500).is_none());
