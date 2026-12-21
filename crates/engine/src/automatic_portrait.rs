@@ -1,3 +1,72 @@
+use image::{Rgb, RgbImage};
+
+// An expression can erase part of a cheek even when the protected pixels
+// outside the mask are intact. Trace only background connected to an edge,
+// so the whites of the eyes and teeth are not counted as missing face.
+pub(super) fn missing_outline(before: &RgbImage, after: &RgbImage, bg: Rgb<u8>) -> bool {
+    let (w, h) = after.dimensions();
+    let mut run = 0;
+    for y in 0..h {
+        let mut exposed = 0;
+        for right in [false, true] {
+            for i in 0..w / 2 {
+                let x = if right { w - 1 - i } else { i };
+                let p = after.get_pixel(x, y);
+                if (0..3).any(|k| p[k].abs_diff(bg[k]) > 55) {
+                    break;
+                }
+                let q = before.get_pixel(x, y);
+                if (0..3).any(|k| q[k].abs_diff(bg[k]) > 80) {
+                    exposed += 1;
+                }
+            }
+        }
+        if exposed * 100 >= w {
+            run += 1;
+            if run * 40 >= h {
+                return true;
+            }
+        } else {
+            run = 0;
+        }
+    }
+    false
+}
+
+#[test]
+fn outline_loss_requires_sustained_exposure_connected_to_the_edge() {
+    let bg = Rgb([245; 3]);
+    let before = RgbImage::from_fn(400, 400, |x, _| {
+        if (100..300).contains(&x) {
+            Rgb([95; 3])
+        } else {
+            bg
+        }
+    });
+    for (x0, w, h, missing) in [
+        (100, 4, 10, true),
+        (296, 4, 10, true),
+        (165, 70, 24, false),
+        (100, 3, 40, false),
+        (100, 15, 9, false),
+    ] {
+        let mut after = before.clone();
+        for y in 145..145 + h {
+            for x in x0..x0 + w {
+                after.put_pixel(x, y, bg);
+            }
+        }
+        assert_eq!(missing_outline(&before, &after, bg), missing);
+    }
+    let mut bilateral = before.clone();
+    for y in 150..161 {
+        for x in [100, 101, 298, 299] {
+            bilateral.put_pixel(x, y, bg);
+        }
+    }
+    assert!(missing_outline(&before, &bilateral, bg));
+}
+
 // Keep the same editable reference pixels when zooming past the edge of
 // a wide staff head. Avoid cutting off hair if the gear overlaps the head.
 pub(super) fn frame_portrait(

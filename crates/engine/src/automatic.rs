@@ -80,6 +80,9 @@ pub(crate) fn assess(
         if changed <= 1500 {
             return Ok(Some("얼굴 변화 부족"));
         }
+        if portrait::missing_outline(&frame, &out, *im.get_pixel(0, 0)) {
+            return Ok(Some("표정 편집으로 인한 얼굴·머리 윤곽 손실 확인 필요"));
+        }
         for peer in studio.checked_siblings(pid, &j.id)? {
             if peer.face_mask != Some(mask)
                 || peer.portrait_crop != Some(crop)

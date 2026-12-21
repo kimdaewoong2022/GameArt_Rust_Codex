@@ -74,6 +74,16 @@ cargo run --release --locked -p gameart-engine --example smoke -- --edges "$PWD\
 cargo run --release --locked -p gameart-engine --example benchmark -- "$PWD\.local\benchmark"
 ~~~
 
+### 캐릭터 자동 제작 회귀 시험
+
+사용 권한이 있는 정면 전신 PNG 경로를 지정한다. 여러 파일을 지정하면 각각 독립된 시험 프로젝트에서 실행한다.
+
+~~~powershell
+cargo run --release --locked -p gameart-engine --example automatic -- "C:\art\front.png"
+~~~
+
+콘솔에 표시된 `.local/automatic` 하위 실행 폴더에서 프로젝트별 JSON 보고서를 확인한다. 여섯 장의 원본과 재생성 관계, 최종 PNG의 SHA-256을 검사한다. `passed`는 기초 검사 통과 건수, `manual`은 사람이 확인해야 할 건수, `retries`는 재생성 횟수다. 시험이 정상 종료돼도 `manual`이 0보다 클 수 있다.
+
 ## 코드와 설계
 
 - [studio](crates/studio/src/lib.rs)는 모델 검증 규칙, 프로젝트별 SQLite, 대기열 선점, 참조 사본과 검수를 담당한다.
