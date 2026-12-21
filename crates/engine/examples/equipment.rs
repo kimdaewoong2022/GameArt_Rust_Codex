@@ -7,7 +7,17 @@ use support::generate;
 use uuid::Uuid;
 
 const BASE: &str = "A single original adult fantasy adventurer in a neutral standing pose facing straight towards the viewer. Show the entire body centered on a plain ivory paper background, from the top of the head to both boots, including all equipment with generous empty margins on every side. Detailed stylized painted game character art, fine dark ink outlines, clean flat colors with soft shading.";
-const CASES: [(&str, &str, &str); 9] = [
+const CASES: [(&str, &str, &str); 11] = [
+    (
+        "vanguard",
+        "28427",
+        "On the LEFT of the image is a large round red shield with a bright gold sun motif, strapped to the right arm of an adult warrior with curly black hair, dark bronze armor and navy trousers. His empty hand is on the RIGHT of the image.",
+    ),
+    (
+        "warden",
+        "28426",
+        "An adult female warden with short silver hair and dark steel armor over dark grey trousers and brown boots. She carries a single large crimson red round shield with a golden star in its center on her RIGHT forearm on the LEFT side of the picture. Her other hand is empty.",
+    ),
     (
         "shield",
         "28425",

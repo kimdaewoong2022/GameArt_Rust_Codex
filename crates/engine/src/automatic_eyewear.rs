@@ -47,7 +47,8 @@ pub(super) fn mouth_mask(im: &RgbImage, crop: PortraitCrop) -> Option<FaceMask> 
         (rim >= 6).then_some(neutral + rim * 3)
     };
     let mut best = None;
-    for y in (240..=355).step_by(5) {
+    // Silver bangs high above the eyes can look like a pair of lenses.
+    for y in (260..=355).step_by(5) {
         for x in (400..=470).step_by(5) {
             let Some(left) = lens(x, y) else { continue };
             for right_x in (x + 100..=x + 170).step_by(5) {
@@ -76,13 +77,13 @@ fn only_paired_opaque_lenses_move_the_edit_region_below_the_rims() {
         y: 40,
         size: 400,
     };
-    let sample = |second: bool, opaque: bool, rims: bool| {
+    let sample = |second: bool, opaque: bool, rims: bool, center_y: i32| {
         let im = RgbImage::from_fn(520, 500, |x, y| {
             for cx in [244i32, 296] {
                 if !second && cx == 296 {
                     continue;
                 }
-                let d = (x as i32 - cx).pow(2) + (y as i32 - 152).pow(2);
+                let d = (x as i32 - cx).pow(2) + (y as i32 - center_y).pow(2);
                 if rims && (15 * 15..=19 * 19).contains(&d) {
                     return Rgb([23; 3]);
                 }
@@ -94,10 +95,11 @@ fn only_paired_opaque_lenses_move_the_edit_region_below_the_rims() {
         });
         mouth_mask(&im, crop)
     };
-    assert!(sample(false, true, true).is_none());
-    assert!(sample(true, false, true).is_none());
-    assert!(sample(true, true, false).is_none());
-    let mask = sample(true, true, true).unwrap();
+    assert!(sample(false, true, true, 152).is_none());
+    assert!(sample(true, false, true, 152).is_none());
+    assert!(sample(true, true, false, 152).is_none());
+    assert!(sample(true, true, true, 133).is_none());
+    let mask = sample(true, true, true, 152).unwrap();
     assert!(mask.valid());
     assert!(mask.cx.abs_diff(500) < 10);
     assert!(mask.cy - mask.ry > 328 && mask.cy - mask.ry < 390);

@@ -103,8 +103,10 @@ pub(crate) fn assess(
         }
         // The left profile may hide a weapon carried in the far (right) hand.
         let profile = j.view.contains("profile");
-        if shield::left_arm(&im) && !shield::visible(&out, profile, j.mirror_rear) {
-            return Ok(Some("왼팔 방패 위치 또는 금색 장식 확인 필요"));
+        if let Some(item) = shield::detect(&im)
+            && !item.visible(&out, profile, j.mirror_rear)
+        {
+            return Ok(Some("방패 위치·색상 또는 금색 장식 확인 필요"));
         }
         if profile || j.mirror_rear {
             let delta = front::turn_delta(&im, &out);
@@ -365,7 +367,7 @@ pub fn plan(studio: &Studio, pid: &str, rid: &str, version: u32, seed: u64) -> R
     let low = lowered(&im, top, height).map(|v| v.patch);
     let waist = belt::detect(&im, top, height);
     let tie = hair::detect(&im, top, height);
-    let shield = shield::left_arm(&im) && !inherited.contains_key("equipment");
+    let shield = shield::detect(&im).filter(|_| !inherited.contains_key("equipment"));
     // Mentioning a weapon on an unarmed reference can add a sword.
     let prompt = if gear.is_empty()
         && low.is_none()
@@ -476,24 +478,46 @@ pub fn plan(studio: &Studio, pid: &str, rid: &str, version: u32, seed: u64) -> R
         }
         // Keep angle-specific directions separate while inheriting the same
         // equipment for every view. A heel cue on the front can add a handle.
-        if shield && !face && b["locks"]["equipment"].is_null() {
-            b["locks"]["equipment"] = json!(
-                "one blue round shield with the original rim and golden central emblem attached to the left forearm"
-            );
+        let shield = shield.filter(|_| !face && b["locks"]["equipment"].is_null());
+        if let Some(item) = shield {
+            b["locks"]["equipment"] = json!(item.equipment());
         }
-        if lower_axe || pouch.is_some() || hair_rear.is_some() || (shield && !face) {
+        if lower_axe || pouch.is_some() || hair_rear.is_some() || shield.is_some() {
             for view in &views[..2] {
                 let mut single: Batch = serde_json::from_value(b.clone())?;
                 single.batch_id = Uuid::new_v4().to_string();
                 single.views = vec![view.to_string()];
                 single.mirror_rear = false;
                 single.rear_patches.clear();
-                if shield && *view == views[1] && !lower_axe {
-                    single.prompt = concat!(
-                        "The near arm carries the large circular blue shield facing the viewer. ",
-                        "The shield covers the visible forearm and hip. ",
-                        "Its gold emblem is centered at belt height. Keep the original outfit and colors."
-                    ).into();
+                // FLUX often reads "right forearm" as viewer-right in a front view.
+                if let Some(item) = shield
+                    && !item.left_arm
+                    && *view == views[0]
+                {
+                    single.locks.insert("equipment".into(),format!(
+                        "one {} shield with the same golden emblem on the LEFT edge of the image, empty hand on the RIGHT edge", item.color()
+                    ));
+                }
+                if let Some(item) = shield
+                    && *view == views[1]
+                    && !lower_axe
+                {
+                    if item.left_arm {
+                        single.prompt = format!(
+                            concat!(
+                                "The near arm carries the large circular {} shield facing the viewer. ",
+                                "The shield covers the visible forearm and hip. ",
+                                "Its gold emblem is centered at belt height. Keep the original outfit and colors."
+                            ),
+                            item.color()
+                        );
+                    } else {
+                        single.locks.remove("equipment");
+                        single.prompt = concat!(
+                            "Show the left side in strict profile. The visible left arm is relaxed with an empty hand. ",
+                            "The right arm and its equipment are behind the torso. Preserve the outfit, proportions and colors."
+                        ).into();
+                    }
                 }
                 if lower_axe && *view == views[1] {
                     single.prompt = "The visible hand grips the axe. Its blade touches the ground just behind the heel.".into();
