@@ -13,6 +13,8 @@ mod front;
 mod hair;
 #[path = "automatic_hat.rs"]
 mod hat;
+#[path = "automatic_portrait.rs"]
+mod portrait;
 #[path = "automatic_shield.rs"]
 mod shield;
 
@@ -441,26 +443,28 @@ pub fn plan(studio: &Studio, pid: &str, rid: &str, version: u32, seed: u64) -> R
         let (ow, oh) = if face { (1024, 1024) } else { (832, 1216) };
         let mut b = json!({"batchId":Uuid::new_v4().to_string(),"version":version,"kind":"character","mode":"real","excluded":[],"width":ow,"height":oh,"views":if face {&views[3..]}else{&views[..3]},"seeds":[seed.to_string()],"referenceId":rid,"mirrorRear":!face,"prompt":if face {"Keep this exact framing and change only the expression."}else{&prompt}});
         if face {
-            b["portraitCrop"] = json!({"x":x,"y":y,"size":size});
-            b["faceMask"] = json!({"cx":500,"cy":390,"rx":175,"ry":188});
-            if let Some(mask) =
-                eyewear::mouth_mask(&im, gameart_studio::PortraitCrop { x, y, size })
-            {
-                b["faceMask"] = json!(mask);
+            let crop = gameart_studio::PortraitCrop { x, y, size };
+            let mask = if let Some(mask) = eyewear::mouth_mask(&im, crop) {
                 b["prompt"] = json!(
                     "Keep the opaque goggles and the exact framing. Express the emotion with the mouth and cheeks only."
                 );
-            } else if let Some(mask) = hat::mask(
-                &im,
-                top,
-                height,
-                gameart_studio::PortraitCrop { x, y, size },
-            ) {
-                b["faceMask"] = json!(mask);
+                mask
+            } else if let Some(mask) = hat::mask(&im, top, height, crop) {
                 b["prompt"] = json!(
                     "Keep the exact hat, brim and framing. Change only the expression of the face under the hat."
                 );
-            }
+                mask
+            } else {
+                gameart_studio::FaceMask {
+                    cx: 500,
+                    cy: 390,
+                    rx: 175,
+                    ry: 188,
+                }
+            };
+            let (crop, mask) = portrait::frame_portrait(crop, mask, &gear, w);
+            b["portraitCrop"] = json!(crop);
+            b["faceMask"] = json!(mask);
         } else if let [prop] = gear.as_slice() {
             if !inherited.contains_key("weapon") && !inherited.contains_key("weaponSide") {
                 b["locks"] = json!({"weapon":"one tall staff with the exact same head and shaft","weaponSide":if prop.x<500 {"right hand"} else {"left hand"}});
