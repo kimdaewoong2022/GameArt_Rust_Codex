@@ -13,6 +13,8 @@ mod front;
 mod hair;
 #[path = "automatic_hat.rs"]
 mod hat;
+#[path = "automatic_shield.rs"]
+mod shield;
 
 // Output outside the face is already required to be pixel-identical. Ignore
 // small channel fluctuations inside the mask when comparing two expressions.
@@ -101,6 +103,20 @@ pub(crate) fn assess(
         }
         // The left profile may hide a weapon carried in the far (right) hand.
         let profile = j.view.contains("profile");
+        if shield::left_arm(&im) && !shield::visible(&out, profile, j.mirror_rear) {
+            return Ok(Some("왼팔 방패 위치 또는 금색 장식 확인 필요"));
+        }
+        if profile || j.mirror_rear {
+            let delta = front::turn_delta(&im, &out);
+            // A profile normally has a markedly narrower silhouette. Back
+            // views can share most of the silhouette with the original.
+            if profile && delta < 300 {
+                return Ok(Some("측면이 정면 기준본과 지나치게 유사함"));
+            }
+            if j.mirror_rear && delta < 100 {
+                return Ok(Some("후면이 정면 기준본과 지나치게 유사함"));
+            }
+        }
         if let Some(tie) = hair::detect(&im, top, height)
             && !tie.visible(&out, y, len)
         {
@@ -349,6 +365,7 @@ pub fn plan(studio: &Studio, pid: &str, rid: &str, version: u32, seed: u64) -> R
     let low = lowered(&im, top, height).map(|v| v.patch);
     let waist = belt::detect(&im, top, height);
     let tie = hair::detect(&im, top, height);
+    let shield = shield::left_arm(&im) && !inherited.contains_key("equipment");
     // Mentioning a weapon on an unarmed reference can add a sword.
     let prompt = if gear.is_empty()
         && low.is_none()
@@ -459,13 +476,25 @@ pub fn plan(studio: &Studio, pid: &str, rid: &str, version: u32, seed: u64) -> R
         }
         // Keep angle-specific directions separate while inheriting the same
         // equipment for every view. A heel cue on the front can add a handle.
-        if lower_axe || pouch.is_some() || hair_rear.is_some() {
+        if shield && !face && b["locks"]["equipment"].is_null() {
+            b["locks"]["equipment"] = json!(
+                "one blue round shield with the original rim and golden central emblem attached to the left forearm"
+            );
+        }
+        if lower_axe || pouch.is_some() || hair_rear.is_some() || (shield && !face) {
             for view in &views[..2] {
                 let mut single: Batch = serde_json::from_value(b.clone())?;
                 single.batch_id = Uuid::new_v4().to_string();
                 single.views = vec![view.to_string()];
                 single.mirror_rear = false;
                 single.rear_patches.clear();
+                if shield && *view == views[1] && !lower_axe {
+                    single.prompt = concat!(
+                        "The near arm carries the large circular blue shield facing the viewer. ",
+                        "The shield covers the visible forearm and hip. ",
+                        "Its gold emblem is centered at belt height. Keep the original outfit and colors."
+                    ).into();
+                }
                 if lower_axe && *view == views[1] {
                     single.prompt = "The visible hand grips the axe. Its blade touches the ground just behind the heel.".into();
                 }

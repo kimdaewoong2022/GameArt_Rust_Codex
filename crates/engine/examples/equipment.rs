@@ -7,7 +7,12 @@ use support::generate;
 use uuid::Uuid;
 
 const BASE: &str = "A single original adult fantasy adventurer in a neutral standing pose facing straight towards the viewer. Show the entire body centered on a plain ivory paper background, from the top of the head to both boots, including all equipment with generous empty margins on every side. Detailed stylized painted game character art, fine dark ink outlines, clean flat colors with soft shading.";
-const CASES: [(&str, &str, &str); 8] = [
+const CASES: [(&str, &str, &str); 9] = [
+    (
+        "shield",
+        "28425",
+        "An adult sentinel with closely cropped brown hair, a green padded gambeson over chain mail, leather leggings and brown boots. He carries a single round blue shield with a golden sun emblem on his left forearm on the RIGHT of the picture. His right hand is empty.",
+    ),
     (
         "alchemist",
         "28423",
