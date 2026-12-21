@@ -7,7 +7,17 @@ use support::generate;
 use uuid::Uuid;
 
 const BASE: &str = "A single original adult fantasy adventurer in a neutral standing pose facing straight towards the viewer. Show the entire body centered on a plain ivory paper background, from the top of the head to both boots, including all equipment with generous empty margins on every side. Detailed stylized painted game character art, fine dark ink outlines, clean flat colors with soft shading.";
-const CASES: [(&str, &str, &str); 11] = [
+const CASES: [(&str, &str, &str); 13] = [
+    (
+        "lancer",
+        "28428",
+        "An adult lancer with cropped red hair wearing blue leather armor and tan trousers. One long vertical spear with a pointed silver leaf-shaped blade and a small red tassel is planted beside him in his left hand, on the RIGHT side of the picture. The spear tip is higher than his head. His right hand is empty.",
+    ),
+    (
+        "oracle",
+        "28429",
+        "An adult oracle with black bobbed hair in a dark green ankle length robe with gold embroidery. Her right hand holds a straight tall wooden staff upright on the LEFT of the image. The staff is topped with a luminous turquoise crystal in an ornate golden ring well above her head. Her left hand is empty.",
+    ),
     (
         "vanguard",
         "28427",

@@ -155,15 +155,21 @@ pub(crate) fn assess(
                 return Ok(Some("하단 무기 좌우 불일치"));
             }
         }
-        if j.mirror_rear
-            && let [a] = props(&im)?.as_slice()
-        {
-            let found = props(&out)?;
+        if let [a] = isolated_props(&im, top, height).as_slice() {
+            let elevated = elevated_tip(a, top, im.height());
+            if !j.mirror_rear && !elevated {
+                return Ok(None);
+            }
+            let found = isolated_props(&out, y, len);
             let [b] = found.as_slice() else {
-                return Ok(Some("후면 장비 수 차이"));
+                return Ok(Some("긴 장비 수 또는 위치 차이"));
             };
-            if (a.x * 2 + a.w < 1000) == (b.x * 2 + b.w < 1000) {
-                return Ok(Some("후면 장비 좌우 불일치"));
+            let swapped = (a.x * 2 + a.w < 1000) != (b.x * 2 + b.w < 1000);
+            if !profile && swapped != j.mirror_rear {
+                return Ok(Some("긴 장비 좌우 불일치"));
+            }
+            if elevated && (a.y.abs_diff(b.y) > 45 || a.w.abs_diff(b.w) > 60) {
+                return Ok(Some("긴 장비 끝 높이 또는 너비 차이"));
             }
         }
     }
@@ -180,8 +186,22 @@ pub fn silhouette(im: &RgbImage) -> Result<(u32, u32, u32)> {
             .count()
             == 8
     });
-    let top = rows.next().context("empty background")?.0 as u32;
+    let first = rows.next().context("empty background")?.0 as u32;
     let bottom = rows.next_back().context("no full body")?.0 as u32;
+    // An isolated spear or staff may begin well above the hair. Anchor
+    // proportions to the central figure, retaining the tip in props().
+    let top = (first..bottom)
+        .find(|&y| {
+            (w / 3..w * 2 / 3)
+                .filter(|&x| {
+                    let p = im.get_pixel(x, y);
+                    (0..3).any(|i| p[i].abs_diff(bg[i]) > 55)
+                })
+                .take(8)
+                .count()
+                == 8
+        })
+        .context("head not centered")?;
     let height = bottom - top;
     ensure!(height > h / 3, "small silhouette");
     let mut xs: Vec<_> = im
@@ -203,6 +223,14 @@ pub fn silhouette(im: &RgbImage) -> Result<(u32, u32, u32)> {
 // An isolated tall prop beside the head, separated from the torso by paper.
 pub fn props(im: &RgbImage) -> Result<Vec<gameart_studio::RearPatch>> {
     let (top, height, _) = silhouette(im)?;
+    Ok(isolated_props(im, top, height))
+}
+
+fn elevated_tip(p: &gameart_studio::RearPatch, top: u32, h: u32) -> bool {
+    p.y + 100 < top * 1000 / h
+}
+
+fn isolated_props(im: &RgbImage, top: u32, height: u32) -> Vec<gameart_studio::RearPatch> {
     let (w, h) = im.dimensions();
     let bg = im.get_pixel(0, 0);
     let mut result = vec![];
@@ -225,6 +253,19 @@ pub fn props(im: &RgbImage) -> Result<Vec<gameart_studio::RearPatch>> {
             }
         }
         if hits.len() as u32 > height * 17 / 100 {
+            // Include the wider blade or crystal above the first row where
+            // both the shaft and head were visible.
+            let mut tip = top;
+            for y in 0..top {
+                let mut edge = (0..w / 3).filter(|&i| {
+                    let p = im.get_pixel(if right { w - 1 - i } else { i }, y);
+                    (0..3).any(|j| p[j].abs_diff(bg[j]) > 55)
+                });
+                if let Some((first, last)) = edge.next().zip(edge.next_back()) {
+                    tip = tip.min(y);
+                    hits.push((first, last, y));
+                }
+            }
             let a = hits
                 .iter()
                 .map(|p| p.0)
@@ -232,19 +273,19 @@ pub fn props(im: &RgbImage) -> Result<Vec<gameart_studio::RearPatch>> {
                 .unwrap()
                 .saturating_sub(w / 60);
             let b = hits.iter().map(|p| p.1).max().unwrap() + w / 60;
-            let y = top.saturating_sub(h / 30);
+            let y = tip.saturating_sub(h / 30);
             let patch = gameart_studio::RearPatch {
                 x: if right { w - b } else { a } * 1000 / w,
                 y: y * 1000 / h,
                 w: (b - a) * 1000 / w,
-                h: (hits.last().unwrap().2 - y) * 1000 / h,
+                h: (hits.iter().map(|p| p.2).max().unwrap() - y) * 1000 / h,
             };
             if patch.valid() {
                 result.push(patch);
             }
         }
     }
-    Ok(result)
+    result
 }
 
 // Look inwards from the paper edge. A lowered weapon has a narrow shaft
@@ -359,11 +400,13 @@ pub fn plan(studio: &Studio, pid: &str, rid: &str, version: u32, seed: u64) -> R
     let (w, h) = im.dimensions();
     ensure!(w < h && w >= 256, "세로 전신 기준본을 선택하세요.");
     let (top, height, cx) = silhouette(&im)?;
-    let size = (height * 37 / 100).clamp(128, w);
+    let gear = isolated_props(&im, top, height);
+    // Leave a sliver of a raised weapon or tassel out of the portrait edge.
+    let elevated = gear.iter().any(|p| elevated_tip(p, top, h));
+    let size = (height * if elevated { 34 } else { 37 } / 100).clamp(128, w);
     let x = cx.saturating_sub(size / 2).min(w - size);
     let y = top.saturating_sub(size / 12).min(h - size);
     let rgb = im.get_pixel(cx, top + height / 3);
-    let gear = props(&im)?;
     let low = lowered(&im, top, height).map(|v| v.patch);
     let waist = belt::detect(&im, top, height);
     let tie = hair::detect(&im, top, height);
@@ -544,6 +587,27 @@ pub fn plan(studio: &Studio, pid: &str, rid: &str, version: u32, seed: u64) -> R
         batches.push(batch);
     }
     Ok(batches)
+}
+
+#[test]
+fn elevated_tip_is_protected_but_does_not_move_the_portrait() {
+    let im = RgbImage::from_fn(400, 600, |x, y| {
+        if (148..252).contains(&x) && (160..560).contains(&y)
+            || (65..75).contains(&x) && (60..560).contains(&y)
+            || (49..91).contains(&x) && (20..61).contains(&y)
+        {
+            image::Rgb([28; 3])
+        } else {
+            image::Rgb([248; 3])
+        }
+    });
+    let (top, height, cx) = silhouette(&im).unwrap();
+    assert_eq!((top, height, cx), (160, 399, 200));
+    let patches = props(&im).unwrap();
+    assert_eq!(patches.len(), 1);
+    let patch = patches[0];
+    assert!(patch.y < 33 && patch.x < 122 && patch.x + patch.w > 227);
+    assert!(patch.y + patch.h > 350);
 }
 
 #[test]
