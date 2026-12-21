@@ -80,6 +80,39 @@ window.addEventListener("DOMContentLoaded", async () => {
       await checkFilter("수동 검수 필요", manual, "수동 검수 필요");
       await checkFilter("자동 재생성", retries, "재생성 · ");
       await checkFilter("전체", count, "");
+      const guideCheck = async (view, shape, required) => {
+        const tile = Array.from(document.querySelectorAll(".tile")).find(t => t.querySelector("strong")?.textContent.includes(view));
+        if (!tile) throw new Error("missing " + view);
+        tile.click();
+        const image = await wait("output pixels", () => {
+          const img = query('.output-frame img');
+          return img?.naturalWidth && img;
+        });
+        const toggle = Array.from(document.querySelectorAll(".comparison label")).find(el => el.textContent.includes("범위 표시"));
+        if (required && !toggle) throw new Error("missing guide " + view);
+        if (toggle) {
+          toggle.querySelector("input").click();
+          await wait("output bounds", () => query(".output-guide " + shape));
+          const svg = query(".output-guide");
+          const box = svg.viewBox.baseVal;
+          if (box.width !== image.naturalWidth || box.height !== image.naturalHeight) throw new Error("wrong guide resolution");
+          const aligned = () => {
+            const a = image.getBoundingClientRect(), b = svg.getBoundingClientRect();
+            return a.width > 0 && a.height > 0 && ["x", "y", "width", "height"].every(k => Math.abs(a[k] - b[k]) < 1);
+          };
+          await wait("side-by-side guide", aligned);
+          const overlay = await wait("overlay control", () => query(".comparison .row input[type=checkbox]:enabled"));
+          overlay.click();
+          await wait("layered guide", () => query(".sheet.layered") && aligned());
+          const previous = image.getBoundingClientRect().height;
+          fill(query('.comparison input[aria-label="확대"]'), "200");
+          await wait("zoomed guide", () => image.getBoundingClientRect().height > previous * 1.9 && aligned());
+        }
+        query('.viewer [aria-label="닫기"]').click();
+        await wait("viewer closed", () => !query(".viewer"));
+      };
+      await guideCheck("미소", "ellipse", true);
+      await guideCheck("후면", "rect", false);
       const original = Array.from(document.querySelectorAll(".tile")).find(tile =>
         tile.textContent.includes("재생성 등록"));
       if (retries && !original) throw new Error("missing original");

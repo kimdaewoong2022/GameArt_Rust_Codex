@@ -43,6 +43,39 @@ beforeEach(() => {
 });
 afterEach(() => { cleanup(); vi.restoreAllMocks(); vi.unstubAllGlobals(); });
 
+it("marks mirrored output pixels after rounding, including when comparing overlaid images", async () => {
+  vi.spyOn(api, "referenceImage").mockResolvedValue("data:image/png;base64,REFERENCE");
+  snapshot.jobs = [{ ...asset, kind: "character", referenceId: "ref", view: rearView, mirrorRear: true,
+    rearPatches: [{ x: 111, y: 114, w: 111, h: 200 }, { x: 900, y: 0, w: 100, h: 100 }] }];
+  render(<App />);
+  fireEvent.click(await findButton(/이미지 검수/));
+  click(/시드 27 검수/);
+  await screen.findByAltText("후면용 좌우 반전 참조");
+  const toggle = screen.getByLabelText("후면 장비 보호 범위 표시");
+  expect(screen.queryByLabelText("후면 장비 보호 범위")).toBeNull();
+  fireEvent.click(toggle);
+  fireEvent.click(screen.getByLabelText("겹쳐 보기"));
+  const marks = screen.getByLabelText("후면 장비 보호 범위");
+  expect(marks.getAttribute("viewBox")).toBe("0 0 1280 720");
+  const boxes = marks.querySelectorAll("rect");
+  expect(["x", "y", "width", "height"].map(k => boxes[0].getAttribute(k))).toEqual(["995", "82", "143", "145"]);
+  expect(boxes[1].getAttribute("x")).toBe("0");
+  fireEvent.click(toggle);
+  expect(screen.queryByLabelText("후면 장비 보호 범위")).toBeNull();
+});
+
+it("shows the expression edit ellipse at output scale", async () => {
+  snapshot.jobs = [{ ...asset, kind: "character", view: expressionViews[0],
+    faceMask: { cx: 500, cy: 300, rx: 200, ry: 100 } }];
+  render(<App />);
+  fireEvent.click(await findButton(/이미지 검수/));
+  click(/시드 27 검수/);
+  await screen.findByAltText("검수 이미지");
+  fireEvent.click(screen.getByLabelText("표정 편집 범위 표시"));
+  const mark = screen.getByLabelText("표정 편집 범위").querySelector("ellipse")!;
+  expect(["cx", "cy", "rx", "ry"].map(k => mark.getAttribute(k))).toEqual(["640", "216", "256", "72"]);
+});
+
 it.each([
   { name: "표정 참조 영역", view: expressionViews[0], options: { portraitCrop: { x: 256, y: 270, size: 320 } } },
   { name: "후면용 좌우 반전 참조", view: rearView, options: { mirrorRear: true } },

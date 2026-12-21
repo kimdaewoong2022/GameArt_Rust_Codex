@@ -48,11 +48,32 @@ function PortraitGuide({ src, crop, opacity, mask }: {
   return <canvas ref={canvas} role="img" aria-label="표정 참조 영역" width={side} height={side} style={{ opacity }} />;
 }
 
+function OutputGuide({ job }: { job: Job }) {
+  const { width, height } = job.output!;
+  const mask = job.faceMask;
+  return <svg className="output-guide" viewBox={`0 0 ${width} ${height}`} role="img"
+    aria-label={mask ? "표정 편집 범위" : "후면 장비 보호 범위"} fill="none" stroke="#94ffe8">
+    {mask && <ellipse cx={mask.cx * width / 1000} cy={mask.cy * height / 1000}
+      rx={mask.rx * width / 1000} ry={mask.ry * height / 1000} vectorEffect="non-scaling-stroke" />}
+    {job.mirrorRear && job.rearPatches?.map(({ x, y, w, h }, index) => {
+      // Match media/composite.rs rounding before mirroring the rectangle.
+      const left = Math.floor(x * width / 1000);
+      const right = Math.ceil((x + w) * width / 1000);
+      const top = Math.floor(y * height / 1000);
+      const bottom = Math.ceil((y + h) * height / 1000);
+      return <rect key={index} x={width - right} y={top} width={right - left} height={bottom - top}
+        vectorEffect="non-scaling-stroke" />;
+    })}
+  </svg>;
+}
+
 function Comparison({ job, snapshot, src }: { job: Job; snapshot: Snapshot; src: string }) {
   const hasGuide = job.referenceId && (job.portraitCrop || job.mirrorRear);
   const [other, setOther] = useState(hasGuide ? "guide" : job.referenceId ? "reference" : "");
   const [zoom, setZoom] = useState(100);
   const [overlay, setOverlay] = useState(false);
+  const [showGuide, setShowGuide] = useState(false);
+  const canMark = job.output && (job.faceMask || (job.mirrorRear && job.rearPatches?.length));
   const [opacity, setOpacity] = useState(50);
   const candidates = snapshot.jobs.filter(j => successful(j) && j.id !== job.id);
   const pair = candidates.find(j => j.id === job.retryOf || j.retryOf === job.id);
@@ -78,7 +99,10 @@ function Comparison({ job, snapshot, src }: { job: Job; snapshot: Snapshot; src:
     {compare.error && <p className="danger">{compare.error}</p>}
     <div className="viewport">
       <div className={layered ? "sheet layered" : "sheet"} style={{ width: zoom + "%", height: zoom + "%" }}>
-        {src && <img src={src} alt="검수 이미지" />}
+        {src && <div className="output-frame">
+          <img src={src} alt="검수 이미지" />
+          {!!canMark && showGuide && <OutputGuide job={job} />}
+        </div>}
         {compare.src && (crop ?
           <PortraitGuide src={compare.src} crop={crop} opacity={opacityStyle.opacity} mask={layered ? undefined : job.faceMask} /> :
           <img src={compare.src} alt={guide ? "후면용 좌우 반전 참조" : reference ? "참조 이미지" : "비교 이미지"}
@@ -88,6 +112,8 @@ function Comparison({ job, snapshot, src }: { job: Job; snapshot: Snapshot; src:
     <div className="row">
       <label className="flex"><ZoomIn />{zoom}%<input aria-label="확대" type="range" min={100} max={400} step={25}
         value={zoom} onChange={e => setZoom(Number(e.target.value))} /></label>
+      {!!canMark && <label className="flex"><input type="checkbox" checked={showGuide}
+        onChange={e => setShowGuide(e.target.checked)} />{job.faceMask ? "표정 편집 범위 표시" : "후면 장비 보호 범위 표시"}</label>}
       {layered && <label className="flex">비교본 불투명도<input type="range" value={opacity}
         onChange={e => setOpacity(Number(e.target.value))} /></label>}
     </div>
