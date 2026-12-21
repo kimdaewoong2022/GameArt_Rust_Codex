@@ -2,7 +2,7 @@
 //! Each completed project writes a compact report under the printed QA root.
 
 #[path = "support/review.rs"]
-mod review;
+pub mod review;
 
 use anyhow::{Context, Result, ensure};
 use base64::{Engine as _, engine::general_purpose::STANDARD};

@@ -80,6 +80,9 @@ pub(crate) fn assess(
         if changed <= 1500 {
             return Ok(Some("얼굴 변화 부족"));
         }
+        if eyewear::extra_rim(&frame, &out, mask) && eyewear::mouth_mask(&im, crop) == Some(mask) {
+            return Ok(Some("고글 아래 테두리 중복 확인 필요"));
+        }
         if portrait::missing_outline(&frame, &out, *im.get_pixel(0, 0)) {
             return Ok(Some("표정 편집으로 인한 얼굴·머리 윤곽 손실 확인 필요"));
         }
@@ -533,8 +536,10 @@ pub fn plan(studio: &Studio, pid: &str, rid: &str, version: u32, seed: u64) -> R
         if face {
             let crop = gameart_studio::PortraitCrop { x, y, size };
             let mask = if let Some(mask) = eyewear::mouth_mask(&im, crop) {
+                // Naming the already protected goggles can draw a second
+                // pair of frames inside the editable cheeks.
                 b["prompt"] = json!(
-                    "Keep the opaque goggles and the exact framing. Express the emotion with the mouth and cheeks only."
+                    "Only change the shape of the mouth. Keep the same face, small nose and chin in exactly the same position. Preserve all other pixels."
                 );
                 mask
             } else if let Some(mask) = hat::crest(&im, top, height, crop) {

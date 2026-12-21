@@ -4,7 +4,7 @@
 
 ## 이 PC에서 실행
 
-기존 앱의 작업이 끝나면 창을 닫고 [Start-GameArt.cmd](Start-GameArt.cmd)를 실행한다. 기본 포트 8188에 서버가 없으면 전용 ComfyUI를 최소화된 콘솔로 실행한 뒤 앱을 연다. 실행기는 `target\desktop-051\release\gameart.exe`를 먼저 찾고, 없으면 기존 `target\desktop-05\release`, `target\desktop-04\release`, `target\desktop-03\release`, `target\desktop\release`, `target\release` 순으로 찾는다. 서버는 앱과 독립적으로 실행된다. 전용 콘솔은 작업을 마친 후 Ctrl+C로 종료할 수 있다. 기존 프로젝트는 처음 열 때 스키마가 갱신되므로 구버전과 번갈아 열지 않는다.
+기존 앱의 작업이 끝나면 창을 닫고 [Start-GameArt.cmd](Start-GameArt.cmd)를 실행한다. 기본 포트 8188에 서버가 없으면 전용 ComfyUI를 최소화된 콘솔로 실행한 뒤 앱을 연다. 실행기는 `target\desktop-052\release\gameart.exe`를 먼저 찾고, 없으면 기존 `target\desktop-051\release`, `target\desktop-05\release`, `target\desktop-04\release`, `target\desktop-03\release`, `target\desktop\release`, `target\release` 순으로 찾는다. 서버는 앱과 독립적으로 실행된다. 전용 콘솔은 작업을 마친 후 Ctrl+C로 종료할 수 있다. 기존 프로젝트는 처음 열 때 스키마가 갱신되므로 구버전과 번갈아 열지 않는다.
 
 1. 환경 점검에서 본체, 인코더, VAE의 SHA-256과 ComfyUI 그래프를 확인한다. 최초 실행에는 16 GB 이상의 파일을 읽는다. LM Studio 연결은 선택 사항이다.
 2. 프로젝트에 화풍과 제외 요소를 저장한다. **작업실**에서 캐릭터나 배경을 선택하고 프롬프트를 쓴다. **기획·트렌드**에서 직접 등록한 자료를 비교하거나 로컬 LLM을 선택할 수 있다.
@@ -16,7 +16,7 @@
 
 기본 데이터 경로는 `%LOCALAPPDATA%\studio.gameart.klein\projects\<프로젝트 UUID>`다. 원본은 `originals/`, 참조 사본은 `refs/`, 시안은 `exports/`에 있다. 원본과 DB를 따로 이동하지 않는다. 프로젝트와 ComfyUI 이력에는 프롬프트와 내부 자료가 남을 수 있다.
 
-## 기준본 한 장으로 캐릭터 제작하기 · 0.5.1
+## 기준본 한 장으로 캐릭터 제작하기 · 0.5.2
 
 1. **작업실 → 캐릭터**에서 사용 권한이 있는 정면 전신 PNG를 등록한다. 한 명이 중앙에 서 있고 머리부터 발끝까지 보이는 세로 그림을 사용한다. 폭은 256픽셀 이상이어야 하며 배경은 단색, 장비와 가장자리 사이에는 여백이 있는 편이 좋다.
 2. 참조 편집 환경 점검이 끝나면 **실제 생성**을 선택하고 시작 시드를 확인한다. **기준본 자동 제작 · 6장**을 누르면 정면·측면·후면과 미소·놀람·찡그림을 등록한다. 현재 수동 문구나 영역 설정은 적용되지 않는다.
@@ -25,7 +25,7 @@
    보호 영역이 있는 결과는 **후면 장비 보호 범위 표시** 또는 **표정 편집 범위 표시**를 켜면 검수 이미지에 경계가 나타난다. 겹쳐 보기와 확대에도 적용되며 저장된 PNG에는 선이 들어가지 않는다.
    **기준본과 시작 시드**를 선택하면 같은 기준본·스타일 버전·시작 시드의 자동 제작 결과를 정면부터 표정까지 순서대로 모아 본다. 같은 조건을 여러 번 실행하면 한 목록에 나온다. **재생성 전 원본 숨기기**는 재생성 결과가 검수 목록에 있을 때만 이전 이미지를 가린다. 원본은 삭제되지 않는다.
 
-0.5.1에서는 자동 검사가 끝날 때까지 **대기·진행**에 표시된다. **이미지 검수**에서 **기초 검사 통과 · 미검수**를 선택하면 아직 사람이 검수하지 않은 통과 결과만 보인다. **수동 검수 필요**는 미해결 항목을, **자동 재생성**은 다시 만든 이미지를 검수 여부와 관계없이 보여 준다. 휴지통에 있는 이미지는 세 필터에서 제외된다.
+0.5.2에서는 자동 검사가 끝날 때까지 **대기·진행**에 표시된다. **이미지 검수**에서 **기초 검사 통과 · 미검수**를 선택하면 아직 사람이 검수하지 않은 통과 결과만 보인다. **수동 검수 필요**는 미해결 항목을, **자동 재생성**은 다시 만든 이미지를 검수 여부와 관계없이 보여 준다. 휴지통에 있는 이미지는 세 필터에서 제외된다.
 
 분석은 색과 윤곽을 이용한다. 복잡한 배경, 가려진 무기, 작은 장식이나 여러 사람이 있는 그림에서는 오인할 수 있다. 기초 검사 통과는 채택이나 납품 승인을 의미하지 않는다. 필요한 경우 [수동 보호 영역과 장비 설정](docs/character-gear.md)을 사용한다.
 
@@ -36,7 +36,7 @@ Rust MSVC와 C++ 빌드 도구, WebView2, Node.js와 npm이 필요하다. 이 PC
 ~~~powershell
 npm --prefix apps/desktop ci
 npm --prefix apps/desktop run build
-$env:CARGO_TARGET_DIR = "$PWD\target\desktop-051"
+$env:CARGO_TARGET_DIR = "$PWD\target\desktop-052"
 cargo build --release --locked -p gameart --features custom-protocol
 # GPU를 쓸 때 한 번만 실행한다. 경로가 다르면 Python 3.12 실행 파일을 지정한다.
 pwsh -File scripts/Setup-Comfy.ps1 -Python python
@@ -48,11 +48,11 @@ pwsh -File scripts/Setup-Comfy.ps1 -Python python
 ### 설치 파일 만들기
 
 ~~~powershell
-$env:CARGO_TARGET_DIR = "$PWD\target\desktop-051"
+$env:CARGO_TARGET_DIR = "$PWD\target\desktop-052"
 npm --prefix apps/desktop run tauri -- build --bundles nsis -- --locked
 ~~~
 
-`target\desktop-051\release\bundle\nsis`에 사용자별 Windows x64 설치 파일을 만든다. 한국어와 영어를 선택할 수 있다. 앱과 [라이선스 목록](docs/licenses.md), 글꼴·워크플로 고지를 포함한다. 모델, Python, ComfyUI와 LM Studio는 별도로 준비한다. 설치본에서는 서버를 먼저 실행하고 **환경 점검**에서 실제 ComfyUI의 `models` 폴더를 지정한다. 개발 빌드와 설치본은 같은 사용자 데이터 폴더를 사용한다.
+`target\desktop-052\release\bundle\nsis`에 사용자별 Windows x64 설치 파일을 만든다. 한국어와 영어를 선택할 수 있다. 앱과 [라이선스 목록](docs/licenses.md), 글꼴·워크플로 고지를 포함한다. 모델, Python, ComfyUI와 LM Studio는 별도로 준비한다. 설치본에서는 서버를 먼저 실행하고 **환경 점검**에서 실제 ComfyUI의 `models` 폴더를 지정한다. 개발 빌드와 설치본은 같은 사용자 데이터 폴더를 사용한다.
 
 ## 검증
 
@@ -94,6 +94,14 @@ cargo run --locked --offline -p gameart-engine --example review_run -- $runId
 ~~~
 
 페이지에서 기준본과 3면도, 표정 3종을 차례로 비교한다. **재생성 전 보기**에서 첫 결과를 확인하고 **수동 검수가 필요한 캐릭터만 표시**로 미해결 항목을 모아 볼 수 있다.
+
+시드별 결과를 한 화면에서 비교하려면 실행 폴더 이름을 두 개 이상 지정한다. 저장된 기준본 PNG의 내용이 같은 결과끼리 묶어 `.local/automatic/compare-*.html`을 만든다. **3면도**와 **표정**을 전환할 수 있고 한 실행에서라도 수동 확인이 필요하면 비교 대상 전체가 필터에 남는다. 실행마다 적용된 프로그램 버전과 검사 기준이 다를 수 있다.
+
+~~~powershell
+$first = Read-Host "첫 실행 폴더 이름(UUID)"
+$second = Read-Host "두 번째 실행 폴더 이름(UUID)"
+cargo run --locked --offline -p gameart-engine --example review_run -- $first $second
+~~~
 
 ## 코드와 설계
 

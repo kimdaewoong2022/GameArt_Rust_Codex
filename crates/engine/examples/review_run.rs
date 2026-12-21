@@ -5,13 +5,17 @@ use anyhow::{Context, Result};
 use uuid::Uuid;
 
 fn main() -> Result<()> {
-    let run = Uuid::parse_str(
-        &std::env::args()
-            .nth(1)
-            .context("provide the automatic run UUID")?,
-    )?;
-    let root = std::env::current_dir()?
-        .join(".local/automatic")
-        .join(run.to_string());
-    review::write_page(&root)
+    let ids = std::env::args()
+        .skip(1)
+        .map(|arg| Uuid::parse_str(&arg))
+        .collect::<Result<Vec<_>, _>>()?;
+    let first = ids
+        .first()
+        .context("provide one or more automatic run UUIDs")?;
+    let root = std::env::current_dir()?.join(".local/automatic");
+    if ids.len() == 1 {
+        review::write_page(&root.join(first.to_string()))
+    } else {
+        review::compare_runs(&root, &ids)
+    }
 }

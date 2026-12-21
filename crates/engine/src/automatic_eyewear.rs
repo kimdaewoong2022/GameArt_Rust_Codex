@@ -3,6 +3,60 @@
 use gameart_studio::{FaceMask, PortraitCrop};
 use image::RgbImage;
 
+// The reference lenses stay intact outside the mouth mask, but a second
+// rim can appear inside it. Check new dark strokes on both upper cheeks.
+pub(super) fn extra_rim(frame: &RgbImage, out: &RgbImage, mask: FaceMask) -> bool {
+    let (w, h) = out.dimensions();
+    let mut dark = [0u64; 2];
+    let mut area = 0u64;
+    let mid = mask.cx * w / 1000;
+    for y in (mask.cy - mask.ry * 3 / 4) * h / 1000..(mask.cy - mask.ry / 10) * h / 1000 {
+        for x in (mask.cx - mask.rx * 3 / 4) * w / 1000..(mask.cx + mask.rx * 3 / 4) * w / 1000 {
+            // An open mouth or a nose shadow can extend up the centre.
+            if x.abs_diff(mid) < mask.rx * w / 3000 {
+                continue;
+            }
+            area += 1;
+            if out.get_pixel(x, y).0.iter().all(|&v| v < 95)
+                && frame.get_pixel(x, y).0.iter().any(|&v| v > 140)
+            {
+                dark[usize::from(x >= mid)] += 1;
+            }
+        }
+    }
+    (dark[0] + dark[1]) * 100 > area * 15 && dark.iter().all(|&n| n > area / 100)
+}
+
+#[test]
+fn duplicate_goggle_rim_requires_new_marks_on_both_cheeks() {
+    let mask = FaceMask {
+        cx: 500,
+        cy: 470,
+        rx: 116,
+        ry: 73,
+    };
+    let face = RgbImage::from_pixel(500, 500, image::Rgb([210, 180, 140]));
+    let draw = |end| {
+        RgbImage::from_fn(500, 500, |x, y| {
+            if (216..223).contains(&y) && (212..end).contains(&x) || (238..251).contains(&y) {
+                image::Rgb([22; 3])
+            } else {
+                *face.get_pixel(x, y)
+            }
+        })
+    };
+    assert!(!extra_rim(&face, &draw(250), mask));
+    assert!(extra_rim(&face, &draw(288), mask));
+    assert!(!extra_rim(&draw(288), &draw(288), mask));
+    let mut surprised = face.clone();
+    for x in 233..267 {
+        for y in 218..250 {
+            surprised.put_pixel(x, y, image::Rgb([30; 3]));
+        }
+    }
+    assert!(!extra_rim(&face, &surprised, mask));
+}
+
 pub(super) fn mouth_mask(im: &RgbImage, crop: PortraitCrop) -> Option<FaceMask> {
     let pixel = |x: u32, y: u32| {
         im.get_pixel(crop.x + x * crop.size / 1000, crop.y + y * crop.size / 1000)
