@@ -174,6 +174,23 @@ describe("desktop workflow with a test IPC adapter", () => {
     expect(api.pause).toHaveBeenCalledWith(project.id, true);
   });
 
+  it("filters automatic checks to unreviewed live results needing manual inspection", async () => {
+    const flagged: Job = { ...job, mode: "real", state: "succeeded", quality: "수동 검수 필요 · 장비",
+      output: { width: 832, height: 1216, sha256: "a", modelHash: "b", graphHash: "c", serverVersion: "test", elapsedMs: 50 } };
+    vi.mocked(api.snapshot).mockResolvedValue({ ...snapshot, jobs: [
+      flagged, { ...flagged, id: "passed", quality: "기초 검사 통과" },
+      { ...flagged, id: "reviewed", latestReviewStatus: "approved" },
+      { ...flagged, id: "removed", trashedAt: 1 },
+      { ...flagged, id: "retry", quality: "재생성 등록 · 장비" },
+    ] });
+    await openStudio();
+    fireEvent.click(button(/작업 대기열/));
+    fireEvent.click(button("확인 필요 1"));
+    expect(screen.getByText("자동 검사 · 수동 검수 필요 · 장비")).toBeTruthy();
+    expect(button("검수")).toBeTruthy();
+    expect(screen.queryByText(/기초 검사 통과/)).toBeNull();
+  });
+
   it("requires review before creating a proof and rechecks rights in the export request", async () => {
     const output = {
       width: 832, height: 1216, sha256: "a".repeat(64), modelHash: "b".repeat(64),

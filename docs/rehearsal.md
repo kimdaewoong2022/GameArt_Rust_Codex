@@ -64,4 +64,21 @@ cargo test --locked --release -p gameart --features custom-protocol standalone_w
 Remove-Item Env:GAMEART_GPU_SMOKE
 ~~~
 
+### 기준본 한 장으로 자동 제작 시험
+
+로컬 ComfyUI와 검증된 가중치가 필요하다. 저장소 루트에서 사용 허가를 받은 단색 배경의 세로 전신 PNG를 지정한다. 아래 예제는 별도 시험용 PowerShell 세션에서 실행한다. 테스트는 임시 프로젝트에 파일을 등록하고 사용 권한 확인란을 선택한다. 실사용 프로젝트는 열지 않는다. 실제 GPU 생성은 최초 6장에 컷당 재시도 1회까지 허용한다.
+
+~~~powershell
+npm --prefix apps/desktop run build
+$env:GAMEART_AUTO_PNG = (Resolve-Path -LiteralPath '.\front.png').Path
+$env:GAMEART_GPU_SMOKE = "1"
+try {
+    cargo test --locked --release -p gameart --features custom-protocol standalone_webview -- --ignored --nocapture
+} finally {
+    Remove-Item Env:GAMEART_AUTO_PNG, Env:GAMEART_GPU_SMOKE
+}
+~~~
+
+이 모드는 기본 일시정지·삭제·복원 시험 대신 시드 8302로 **기준본 자동 제작**을 실행한다. 작업 대기열에서 각 결과의 자동 검사가 끝날 때까지 기다리고, 검수 목록과 상세 창에서 판정과 PNG를 확인한다. 재생성된 컷이 있으면 해당 원본에서 비교 목록의 자동 재생성 결과를 선택한다. 로그의 `jobs`는 재시도를 포함한 총 작업 수이고 `retries`는 재시도 수다. `QA:PASS`는 검수 흐름이 작동했다는 뜻이다. 도안 일치와 납품 여부는 별도로 검수한다.
+
 NSIS 설치 파일은 6,194,082바이트, SHA-256은 `1f1800b7f7cd03aa5901abf252bac2a73832df5b2bc1b8724324f453dcd6599b`였다. 7-Zip으로 압축 무결성을 확인하고 실행 파일과 문서 4개를 추출했다. 실행 파일은 Tauri의 설치 형식 표기 세 바이트만 단독 빌드와 달랐고 문서 4개는 완전히 일치했다. 서명, 별도 PC의 신규 설치·업데이트·제거 및 실제 외부 고객 자료 검수는 이번 시험에 포함하지 않았다.

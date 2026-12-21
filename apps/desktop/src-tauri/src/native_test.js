@@ -1,6 +1,7 @@
 // Runs only inside the opt-in Rust test with a temporary app data directory.
 window.addEventListener("DOMContentLoaded", async () => {
   const gpu = /*GPU*/false;
+  const reference = "/*REFERENCE*/";
   const query = selector => document.querySelector(selector);
   const button = text => Array.from(document.querySelectorAll("button:enabled"))
     .find(el => el.textContent.includes(text));
@@ -36,14 +37,48 @@ window.addEventListener("DOMContentLoaded", async () => {
     ctx.fillRect(0, 0, 512, 512);
     ctx.fillStyle = "#315a56";
     ctx.fillRect(0, 320, 512, 192);
-    const png = await new Promise(resolve => canvas.toBlob(resolve, "image/png"));
+    const png = reference ? Uint8Array.from(atob(reference), c => c.charCodeAt(0))
+      : await new Promise(resolve => canvas.toBlob(resolve, "image/png"));
     const files = new DataTransfer();
     files.items.add(new File([png], "참조 시험.png", { type: "image/png" }));
     fileInput.files = files.files;
     fileInput.dispatchEvent(new Event("change", { bubbles: true }));
     (await wait("rights", () => query('[role=dialog] input[type=checkbox]:enabled'))).click();
     await click("등록하고 사용");
-    await wait("reference saved", () => query('[alt="선택한 참조 이미지"]')?.naturalWidth === 512);
+    await wait("reference saved", () => query('[alt="선택한 참조 이미지"]')?.naturalWidth > 0);
+    if (reference) {
+      await click("실제 생성");
+      fill(await wait("seed", () => query('input[inputmode="numeric"]')), "8302");
+      (await wait("automatic ready", () => button("기준본 자동 제작"), 80000)).click();
+      const jobs = () => Array.from(document.querySelectorAll(".job"));
+      await wait("six queued", () => jobs().length >= 6);
+      await wait("automatic checks", () => jobs().length >= 6 && jobs().every(el => {
+        if (el.querySelector(".danger")) throw new Error("generation failed");
+        const verdict = el.querySelector(".quality");
+        return verdict && !verdict.textContent.includes("검사 대기");
+      }), 300000);
+      const count = jobs().length;
+      const retries = jobs().filter(el => el.textContent.includes("재생성 등록")).length;
+      if (count !== 6 + retries || retries > 6) throw new Error("unexpected retry count");
+      await click("이미지 검수");
+      await wait("automatic gallery", () => document.querySelectorAll(".tile").length === count && query(".tile img")?.naturalWidth);
+      const original = Array.from(document.querySelectorAll(".tile")).find(tile =>
+        tile.textContent.includes("재생성 등록"));
+      if (retries && !original) throw new Error("missing original");
+      (original || query(".tile")).click();
+      await wait("detail verdict", () => query(".viewer")?.textContent.includes("자동 검사 ·"));
+      await wait("original PNG", () => query('img[alt="검수 이미지"]')?.naturalWidth > 0);
+      if (retries) {
+        const compare = query('select[aria-label="비교할 이미지"]');
+        const pair = Array.from(compare.options).find(option => option.textContent.includes("자동 재생성 결과"));
+        if (!pair) throw new Error("missing paired retry");
+        compare.value = pair.value;
+        compare.dispatchEvent(new Event("change", { bubbles: true }));
+        await wait("regenerated PNG", () => query('img[alt="비교 이미지"]')?.naturalWidth > 0);
+      }
+      document.title = "QA:PASS automatic jobs=" + count + " retries=" + retries;
+      return;
+    }
     await click("표정 3종");
     const crop = await wait("portrait control", () => query(".portrait-frame input[type=checkbox]:enabled"));
     if (!crop.checked) crop.click();

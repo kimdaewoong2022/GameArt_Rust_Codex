@@ -10,7 +10,9 @@ const states: Record<string, string> = {
   succeeded: "생성 완료", simulated: "시험 완료", cancelled: "취소", failed: "실패", needs_review: "서버 확인 필요", uncertain: "제출 불명",
 };
 export const decisions = { approved: "채택", revision: "수정 요청", rejected: "반려" };
-const attention = (j: Job) => ["failed", "needs_review", "uncertain"].includes(j.state);
+const manualCheck = (j: Job) => successful(j) && !j.latestReviewStatus &&
+  !!j.quality?.startsWith("수동 검수 필요");
+const attention = (j: Job) => ["failed", "needs_review", "uncertain"].includes(j.state) || manualCheck(j);
 
 interface ResultProps {
   snapshot: Snapshot;
@@ -86,6 +88,7 @@ export function Queue({ snapshot, busy, open, reuse, workshop, perform }: QueueP
               </div>
             </div>
             <JobProgress job={job} />
+            {successful(job) && job.quality && <small className={manualCheck(job) ? "quality warn" : "quality"}>자동 검사 · {job.quality}</small>}
             {verify && <p className="warn">중복 방지를 위해 자동 재전송하지 않습니다. ComfyUI 이력에서 작업 {job.id}을 확인하세요.</p>}
             {job.error && <p className="danger">{job.error}</p>}
             {job.state === "needs_review" && <Resolve {...{ job, id, busy, perform }} />}
