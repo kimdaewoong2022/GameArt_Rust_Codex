@@ -10,7 +10,18 @@ use sha2::{Digest, Sha256};
 use std::{fs, path::PathBuf};
 use uuid::Uuid;
 
+fn initial_seed() -> Result<u64> {
+    match std::env::var("GAMEART_QA_SEED") {
+        Ok(raw) => raw
+            .parse()
+            .context("GAMEART_QA_SEED must be an unsigned 64-bit integer"),
+        Err(std::env::VarError::NotPresent) => Ok(8302),
+        Err(e) => Err(e.into()),
+    }
+}
+
 fn main() -> Result<()> {
+    let seed = initial_seed()?;
     let paths = std::env::args_os()
         .skip(1)
         .map(PathBuf::from)
@@ -25,18 +36,19 @@ fn main() -> Result<()> {
     let status = engine.diagnose(engine.settings())?;
     ensure!(status.edit_ready && status.ready);
     let db = &engine.studio;
-    for path in paths {
+    let total = paths.len();
+    let mut summaries = Vec::new();
+    let mut passed_total = 0;
+    let mut retry_total = 0;
+    for (index, path) in paths.into_iter().enumerate() {
+        let started = std::time::Instant::now();
         let pid=db.create_project(serde_json::from_value(json!({"name":format!("QA {}",Uuid::new_v4()),"genre":"adventure","aspect":"16:9","style":{"palette":"natural","line":"ink","detail":"paper","lighting":"soft","exclusions":"logos"}}))?)?.id;
         ensure!(fs::metadata(&path)?.len() <= 16 * 1024 * 1024);
-        let source = import_reference(
-            db,
-            &pid,
-            "front.png",
-            &STANDARD.encode(fs::read(path)?),
-            true,
-        )?;
+        let bytes = fs::read(path)?;
+        let reference_hash = format!("{:x}", Sha256::digest(&bytes));
+        let source = import_reference(db, &pid, "front.png", &STANDARD.encode(bytes), true)?;
         println!("PROJECT {pid}");
-        engine.enqueue_character_set(&pid, &source.id, 1, 8302)?;
+        engine.enqueue_character_set(&pid, &source.id, 1, seed)?;
         let mut last_progress = std::time::Instant::now();
         loop {
             if engine.tick(&pid)? {
@@ -120,12 +132,31 @@ fn main() -> Result<()> {
         }
         ensure!(jobs.len() == 6 + retries, "orphaned retry in {pid}");
         let manual = 6 - passed;
-        let report = json!({"project":pid,"passed":passed,"manual":manual,"retries":retries,"results":results});
+        let summary = json!({
+            "project":pid,"input":index+1,"referenceSha256":reference_hash,
+            "initialSeed":seed.to_string(),"passed":passed,"manual":manual,
+            "retries":retries,"elapsedMs":started.elapsed().as_millis(),
+        });
+        let mut report = summary.clone();
+        report["results"] = json!(results);
         fs::write(
             root.join(format!("{pid}.json")),
             serde_json::to_vec_pretty(&report)?,
         )?;
         println!("SUMMARY passed={passed} manual={manual} retries={retries}");
+        summaries.push(summary);
+        passed_total += passed;
+        retry_total += retries;
+        let completed = summaries.len();
+        let run = json!({
+            "requested":total,"completed":completed,"initialSeed":seed.to_string(),
+            "passed":passed_total,"manual":completed*6-passed_total,
+            "retries":retry_total,"projects":summaries,
+        });
+        // A reviewer can open the last complete summary during a long run.
+        let mut next = tempfile::NamedTempFile::new_in(&root)?;
+        serde_json::to_writer_pretty(&mut next, &run)?;
+        next.persist(root.join("summary.json"))?;
     }
     Ok(())
 }

@@ -82,7 +82,16 @@ cargo run --release --locked -p gameart-engine --example benchmark -- "$PWD\.loc
 cargo run --release --locked -p gameart-engine --example automatic -- "C:\art\front.png"
 ~~~
 
-콘솔에 표시된 `.local/automatic` 하위 실행 폴더에서 프로젝트별 JSON 보고서를 확인한다. 여섯 장의 원본과 재생성 관계, 최종 PNG의 SHA-256을 검사한다. `passed`는 기초 검사 통과 건수, `manual`은 사람이 확인해야 할 건수, `retries`는 재생성 횟수다. 시험이 정상 종료돼도 `manual`이 0보다 클 수 있다.
+시작 시드는 기본 8302이며 PowerShell에서 실행 전에 `$env:GAMEART_QA_SEED = "92741"`처럼 바꿀 수 있다. 콘솔에 표시된 `.local/automatic` 하위 실행 폴더에서 프로젝트별 JSON 보고서와 `summary.json`을 확인한다. 여섯 장의 원본과 재생성 관계, 최종 PNG의 SHA-256을 검사한다. `passed`는 기초 검사 통과 건수, `manual`은 사람이 확인해야 할 건수, `retries`는 재생성 횟수다. 시험이 정상 종료돼도 `manual`이 0보다 클 수 있다.
+
+기준본 하나가 완료될 때마다 누적 결과가 저장된다. 아래 명령의 마지막 인수에 실행 폴더 이름을 넣으면 완료된 캐릭터를 모아 같은 폴더에 `review.html`을 만든다. GPU가 필요 없고 이미지 파일은 상대 경로로 연결된다. 추가 결과가 나오면 같은 명령을 다시 실행한다.
+
+~~~powershell
+$runId = Read-Host "실행 폴더 이름(UUID)"
+cargo run --locked --offline -p gameart-engine --example review_run -- $runId
+~~~
+
+페이지에서 기준본과 3면도, 표정 3종을 차례로 비교한다. **재생성 전 보기**에서 첫 결과를 확인하고 **수동 검수가 필요한 캐릭터만 표시**로 미해결 항목을 모아 볼 수 있다.
 
 ## 코드와 설계
 

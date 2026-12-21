@@ -1,0 +1,13 @@
+body{margin:0;background:#101820;color:#eaf1f7;font:15px/1.55 "Malgun Gothic",sans-serif}
+main{max-width:1700px;margin:auto;padding:2vw}
+h1,h2,p{margin:0 0 .6rem}h1{font-size:1.7rem}h2{font-size:1.15rem}
+header p,small{color:#a9bbcb}a{color:#88cef9;font-size:.84rem}
+h2 a{float:right}section{margin:1.2rem 0;padding:1.1rem;background:#1b2834;border-radius:12px}
+.grid{display:grid;grid-template-columns:repeat(7,minmax(0,1fr));gap:10px}
+figure{margin:0}img{width:100%;aspect-ratio:2/3;object-fit:contain;border-radius:6px;background:#111b25}
+figcaption{font-weight:bold}small{display:block;font-weight:normal;word-break:keep-all}
+.warn{color:#ffbb79}.attention{box-shadow:inset 4px 0 #ffbb79}
+#filter:checked~.clear{display:none}label,input{cursor:pointer}
+.empty{display:none}main:not(:has(.attention)) #filter:checked~.empty{display:block;margin-top:2rem}
+@media(max-width:980px){.grid{grid-template-columns:repeat(4,minmax(0,1fr))}}
+@media(max-width:560px){.grid{grid-template-columns:repeat(2,minmax(0,1fr))}}
