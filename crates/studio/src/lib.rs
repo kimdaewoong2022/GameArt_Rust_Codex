@@ -43,6 +43,7 @@ const MIGRATIONS: &[&str] = &[
     include_str!("../../../migrations/004_monitoring.sql"),
     include_str!("../../../migrations/005_production.sql"),
     include_str!("../../../migrations/006_asset_trash.sql"),
+    include_str!("../../../migrations/007_character_checks.sql"),
 ];
 
 pub type Result<T> = std::result::Result<T, Error>;

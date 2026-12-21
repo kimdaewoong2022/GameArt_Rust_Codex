@@ -129,6 +129,7 @@ function Thumbnail({ projectId, job, open, move }: {
       <div className="row">
         <div><strong>{jobName(job)}</strong>
           <small>{trashed ? timestamp(job.trashedAt!) + " 이동" : `시드 ${job.seed} · v${job.version}`}</small>
+          {job.quality && <small>{job.quality}</small>}
         </div>
         {!trashed && <span className={`tag ${review === "채택" ? "ok" : ""}`}>{review}</span>}
       </div>

@@ -4,6 +4,66 @@ use image::RgbImage;
 use serde_json::json;
 use uuid::Uuid;
 
+pub(crate) fn assess(
+    studio: &Studio,
+    pid: &str,
+    j: &gameart_studio::Job,
+) -> Result<Option<&'static str>> {
+    use image::imageops;
+    let (source, bytes) = crate::reference::checked(
+        studio,
+        pid,
+        j.reference_id.as_deref().context("기준본 누락")?,
+    )?;
+    crate::graph::validate_transform(j, source.width, source.height)?;
+    let im = crate::reference::normalize(&bytes)?;
+    ensure!(im.dimensions() == (source.width, source.height));
+    let out = crate::media::decode(&crate::media::checked(studio, pid, j)?, j)?.into_rgb8();
+    let (w, h) = out.dimensions();
+    if let Some(mask) = j.face_mask {
+        let crop = j.portrait_crop.context("얼굴 영역 누락")?;
+        let region = imageops::crop_imm(&im, crop.x, crop.y, crop.size, crop.size);
+        let frame = imageops::resize(&*region, w, h, imageops::FilterType::Lanczos3);
+        let axis = |pos: u32, side: u32, center: u32, radius: u32| {
+            ((pos as f64 + 0.5) * 1000. / side as f64 - center as f64) / radius as f64
+        };
+        let mut changed = 0;
+        for (x, y, p) in out.enumerate_pixels() {
+            let q = frame.get_pixel(x, y);
+            if axis(x, w, mask.cx, mask.rx).powi(2) + axis(y, h, mask.cy, mask.ry).powi(2) >= 1. {
+                if p != q {
+                    return Ok(Some("얼굴 밖 보호 영역 변경"));
+                }
+            } else if (0..3).any(|k| p[k].abs_diff(q[k]) > 40) {
+                changed += 1;
+            }
+        }
+        if changed <= 1500 {
+            return Ok(Some("얼굴 변화 부족"));
+        }
+    } else {
+        let (top, height, _) = silhouette(&im)?;
+        if !silhouette(&out).is_ok_and(|(t, l, _)| {
+            t.abs_diff(top * h / im.height()) < h / 20
+                && l.abs_diff(height * h / im.height()) < h / 20
+        }) {
+            return Ok(Some("전신 위치 또는 크기 차이"));
+        }
+        if j.mirror_rear
+            && let [a] = props(&im)?.as_slice()
+        {
+            let found = props(&out)?;
+            let [b] = found.as_slice() else {
+                return Ok(Some("후면 장비 수 차이"));
+            };
+            if (a.x * 2 + a.w < 1000) == (b.x * 2 + b.w < 1000) {
+                return Ok(Some("후면 장비 좌우 불일치"));
+            }
+        }
+    }
+    Ok(None)
+}
+
 pub fn silhouette(im: &RgbImage) -> Result<(u32, u32, u32)> {
     let (w, h) = im.dimensions();
     let bg = im.get_pixel(0, 0);

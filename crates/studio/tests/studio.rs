@@ -996,6 +996,10 @@ fn mixed_batch_scopes_crop_and_face_mask_to_portraits_after_restart_and_oom_redu
 // validates complete PNG data before publishing the original.
 fn finish(studio: &Studio, pid: &str, b: Batch) -> Job {
     studio.enqueue_batch(pid, b).unwrap();
+    finish_next(studio, pid)
+}
+
+fn finish_next(studio: &Studio, pid: &str) -> Job {
     let j = claim(studio, pid);
     studio
         .submitted(pid, &j.id, &Uuid::new_v4().to_string(), 8188)

@@ -395,6 +395,8 @@ pub struct Job {
     pub latest_review_status: Option<String>,
     #[serde(default)]
     pub trashed_at: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub quality: Option<String>,
     #[serde(default)]
     pub trend_ids: Vec<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]

@@ -93,16 +93,7 @@ async fn automatic_character(
     seed: String,
 ) -> Reply<Snapshot> {
     blocking(state, move |e| {
-        let batches = gameart_engine::automatic::plan(
-            &e.studio,
-            &project_id,
-            &reference_id,
-            version,
-            seed.parse()?,
-        )?;
-        for batch in batches {
-            e.enqueue(&project_id, batch)?;
-        }
+        e.enqueue_character_set(&project_id, &reference_id, version, seed.parse()?)?;
         Ok(e.studio.snapshot(&project_id)?)
     })
     .await

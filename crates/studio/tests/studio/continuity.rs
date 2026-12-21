@@ -409,3 +409,45 @@ fn rear_patches_persist_only_for_rear_jobs_across_reopen_retry_and_reduction() {
     studio.retry_job(&pid, &rear.id).unwrap();
     assert_eq!(claim(&studio, &pid).rear_patches, patches);
 }
+
+#[test]
+fn automatic_checks_are_atomic_and_retry_only_once() {
+    let (_root, studio, pid) = open();
+    let b = Batch {
+        reference_id: Some(import_reference(&studio, &pid).id),
+        views: vec![FRONT.into()],
+        ..batch("real")
+    };
+    assert!(
+        studio
+            .enqueue_character_set(&pid, vec![b.clone(), batch("simulation")])
+            .is_err()
+    );
+    assert!(studio.snapshot(&pid).unwrap().jobs.is_empty());
+    studio.enqueue_character_set(&pid, vec![b]).unwrap();
+    let j = finish_next(&studio, &pid);
+    studio.pause_queue(&pid, true).unwrap();
+    assert!(studio.pending_check(&pid).unwrap().is_none());
+    studio.record_check(&pid, &j.id, Ok(None)).unwrap();
+    studio.pause_queue(&pid, false).unwrap();
+    studio.trash_asset(&pid, &j.id).unwrap();
+    assert!(studio.pending_check(&pid).unwrap().is_none());
+    studio.restore_asset(&pid, &j.id).unwrap();
+    assert_eq!(studio.pending_check(&pid).unwrap().unwrap().id, j.id);
+    for _ in 0..2 {
+        studio.record_check(&pid, &j.id, Ok(Some("구도"))).unwrap();
+    }
+    let next = finish_next(&studio, &pid);
+    assert_eq!(next.seed, "0");
+    assert_eq!(next.view, j.view);
+    studio
+        .record_check(&pid, &next.id, Ok(Some("구도")))
+        .unwrap();
+    assert!(studio.pending_check(&pid).unwrap().is_none());
+    let jobs = studio.snapshot(&pid).unwrap().jobs;
+    assert_eq!(jobs.len(), 2);
+    assert!(
+        jobs.iter()
+            .any(|j| j.quality.as_deref() == Some("수동 검수 필요 · 구도"))
+    );
+}

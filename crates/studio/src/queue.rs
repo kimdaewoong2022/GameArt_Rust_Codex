@@ -16,7 +16,8 @@ SELECT j.id, j.batch_id, r.version, r.kind, r.mode, j.view, j.seed_text, j.promp
        trash.trashed_at,json_extract(r.batch_json,'$.portraitCrop'),
        coalesce(json_extract(r.batch_json,'$.mirrorRear'),0),
        json_extract(r.batch_json,'$.faceMask'),
-       coalesce(json_extract(r.batch_json,'$.rearPatches'),'[]')
+       coalesce(json_extract(r.batch_json,'$.rearPatches'),'[]'),
+       (SELECT coalesce(verdict,'검사 대기') FROM character_checks WHERE job_id=j.id)
 FROM jobs j JOIN recipes r ON r.batch_id=j.batch_id LEFT JOIN assets a ON a.job_id=j.id
 LEFT JOIN attempts t ON t.job_id=j.id AND t.attempt_no=j.attempt AND j.state!='queued'
 LEFT JOIN attempt_metrics m ON m.attempt_id=t.id
@@ -83,6 +84,7 @@ fn read_job(row: &Row<'_>) -> Result<Job> {
         locks: serde_json::from_str(&row.get::<_, String>(26)?)?,
         scene: serde_json::from_str(&row.get::<_, String>(27)?)?,
         trashed_at: row.get(28)?,
+        quality: row.get(33)?,
         output: row
             .get::<_, Option<String>>(15)?
             .as_deref()
@@ -188,19 +190,129 @@ impl Studio {
     pub(super) fn insert_batch(
         &self,
         pid: &str,
-        mut batch: Batch,
+        batch: Batch,
         reduction: Option<&str>,
     ) -> Result<()> {
         let mut conn = self.connection(pid)?;
         let tx = conn.transaction_with_behavior(Immediate)?;
-        let feedback = self.prepare(&tx, pid, &mut batch)?;
+        self.write_batch(&tx, pid, batch, reduction)?;
+        tx.commit()?;
+        Ok(())
+    }
+
+    pub fn enqueue_character_set(&self, pid: &str, batches: Vec<Batch>) -> Result<()> {
+        let mut conn = self.connection(pid)?;
+        let tx = conn.transaction_with_behavior(Immediate)?;
+        for batch in batches {
+            if batch.mode != "real" || batch.kind != "character" || batch.reference_id.is_none() {
+                return Err(Error::State);
+            }
+            let bid = batch.batch_id.clone();
+            self.write_batch(&tx, pid, batch, None)?;
+            tx.execute(
+                "INSERT INTO character_checks(job_id) SELECT id FROM jobs WHERE batch_id=?1",
+                [bid],
+            )?;
+        }
+        tx.commit()?;
+        Ok(())
+    }
+
+    pub fn pending_check(&self, pid: &str) -> Result<Option<Job>> {
+        let conn = self.connection(pid)?;
+        if paused(&conn)? {
+            return Ok(None);
+        }
+        let jid: Option<String> = conn
+            .query_row(
+                "SELECT j.id FROM jobs j JOIN character_checks c ON j.id=c.job_id
+             WHERE j.state='succeeded' AND c.verdict IS NULL
+             AND NOT EXISTS (SELECT 1 FROM trashed_assets WHERE job_id=j.id)
+             ORDER BY j.rowid LIMIT 1",
+                [],
+                |r| r.get(0),
+            )
+            .optional()?;
+        jid.map(|id| job(&conn, &id)).transpose()
+    }
+
+    pub fn record_check(
+        &self,
+        pid: &str,
+        jid: &str,
+        result: std::result::Result<Option<&str>, ()>,
+    ) -> Result<()> {
+        let mut conn = self.connection(pid)?;
+        let tx = conn.transaction_with_behavior(Immediate)?;
+        let j = job(&tx, jid)?;
+        if paused(&tx)? || j.state != "succeeded" || j.trashed_at.is_some() {
+            return Ok(());
+        }
+        let Some(first) = tx
+            .query_row(
+                "SELECT retry_of IS NULL FROM character_checks WHERE job_id=?1 AND verdict IS NULL",
+                [jid],
+                |r| r.get::<_, bool>(0),
+            )
+            .optional()?
+        else {
+            return Ok(());
+        };
+        let verdict = match result {
+            Err(_) => "수동 검수 필요 · 이미지 확인 실패".to_owned(),
+            Ok(None) => "기초 검사 통과".to_owned(),
+            Ok(Some(note)) if first && j.latest_review_status.is_none() => {
+                let raw: String = tx.query_row(
+                    "SELECT batch_json FROM recipes WHERE batch_id=?1",
+                    [j.batch_id],
+                    |r| r.get(0),
+                )?;
+                let mut batch: Batch = serde_json::from_str(&raw)?;
+                let bid = id();
+                batch.batch_id = bid.clone();
+                batch.seeds = vec![
+                    j.seed
+                        .parse::<u64>()
+                        .map_err(|_| Error::State)?
+                        .wrapping_add(1)
+                        .to_string(),
+                ];
+                batch.views = vec![j.view];
+                batch.excluded.clear();
+                batch.mirror_rear = j.mirror_rear;
+                batch.rear_patches = j.rear_patches;
+                batch.portrait_crop = j.portrait_crop;
+                batch.face_mask = j.face_mask;
+                self.write_batch(&tx, pid, batch, None)?;
+                tx.execute("INSERT INTO character_checks(job_id,retry_of) SELECT id,?1 FROM jobs WHERE batch_id=?2",params![jid,bid])?;
+                format!("재생성 등록 · {note}")
+            }
+            Ok(Some(note)) => format!("수동 검수 필요 · {note}"),
+        };
+        tx.execute(
+            "UPDATE character_checks SET verdict=?1 WHERE job_id=?2",
+            params![verdict, jid],
+        )?;
+        tx.execute("UPDATE jobs SET sequence=sequence+1 WHERE id=?1", [jid])?;
+        tx.commit()?;
+        Ok(())
+    }
+
+    fn write_batch(
+        &self,
+        tx: &Connection,
+        pid: &str,
+        mut batch: Batch,
+        reduction: Option<&str>,
+    ) -> Result<()> {
+        let feedback = self.prepare(tx, pid, &mut batch)?;
         let combos = preview_with_feedback(&batch, feedback.as_ref())?;
         if !combos.iter().any(|c| c.selected) {
             return Err(Error::Invalid("한 조합 이상 선택하세요."));
         }
         let json = serde_json::to_string(&batch)?;
         if let Some(original) = reduction {
-            let previous = job(&tx, original)?;
+            let previous = job(tx, original)?;
             if previous.state != "failed"
                 || !previous
                     .error
@@ -276,7 +388,6 @@ impl Studio {
                 )?;
             }
         }
-        tx.commit()?;
         Ok(())
     }
 

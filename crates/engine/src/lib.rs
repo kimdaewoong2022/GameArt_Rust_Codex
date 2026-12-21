@@ -97,6 +97,19 @@ impl Engine {
         Ok(self.studio.reduced_job(pid, jid, width, height)?)
     }
 
+    pub fn enqueue_character_set(
+        &self,
+        pid: &str,
+        rid: &str,
+        version: u32,
+        seed: u64,
+    ) -> Result<()> {
+        self.check_submission(pid, "real", Some(rid))?;
+        let batches = automatic::plan(&self.studio, pid, rid, version, seed)?;
+        self.studio.enqueue_character_set(pid, batches)?;
+        Ok(())
+    }
+
     fn check_submission(&self, pid: &str, mode: &str, reference_id: Option<&str>) -> Result<()> {
         if mode == "real" {
             let verified = self.verified.lock().unwrap();
@@ -150,6 +163,12 @@ impl Engine {
         } else {
             None
         };
+        if ready && let Some(j) = self.studio.pending_check(pid)? {
+            let check = automatic::assess(&self.studio, pid, &j);
+            self.studio
+                .record_check(pid, &j.id, check.map_err(|_| ()))?;
+            return Ok(true);
+        }
         let (job, existing) = if let Some((job, prompt_id, port)) = self.studio.recoverable(pid)? {
             if !ready || port != verified.settings.comfy_port {
                 return Ok(false);

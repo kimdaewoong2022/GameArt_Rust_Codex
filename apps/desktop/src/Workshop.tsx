@@ -101,7 +101,7 @@ export function Workshop({ project, jobs, draft, setDraft, switchKind, busy, rea
       {editingCharacter && referenceId && onAutomatic && !draft.revisionOf && <section>
         <button className="outline full" disabled={!real || !ready || !reference.src || !!file || removed || !/^\d{1,20}$/.test(seed)}
           onClick={() => onAutomatic(referenceId, seed)}><Sparkles />기준본 자동 제작 · 6장</button>
-        <p>실제 생성에서 단색 배경의 정면 전신을 분석합니다. 현재 기준본과 시작 시드로 3면도와 표정 3종을 등록합니다. 수동 편집 문구와 영역 설정은 적용하지 않습니다.</p>
+        <p>실제 생성에서 단색 배경의 정면 전신을 분석합니다. 현재 기준본과 시작 시드로 3면도와 표정 3종을 등록합니다. 기초 검사에서 미달한 컷만 다른 시드로 한 번 더 생성합니다(최대 12장). 수동 편집 문구와 영역 설정은 적용하지 않습니다.</p>
       </section>}
       <section>
         <div className="row">
