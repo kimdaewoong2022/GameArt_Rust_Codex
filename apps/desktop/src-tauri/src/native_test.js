@@ -59,9 +59,27 @@ window.addEventListener("DOMContentLoaded", async () => {
       }), 300000);
       const count = jobs().length;
       const retries = jobs().filter(el => el.textContent.includes("재생성 등록")).length;
+      const passed = jobs().filter(el => el.textContent.includes("기초 검사 통과")).length;
+      const manual = jobs().filter(el => el.textContent.includes("수동 검수 필요")).length;
+      if (passed + manual !== 6) throw new Error("missing final verdict");
       if (count !== 6 + retries || retries > 6) throw new Error("unexpected retry count");
       await click("이미지 검수");
       await wait("automatic gallery", () => document.querySelectorAll(".tile").length === count && query(".tile img")?.naturalWidth);
+      const checkFilter = async (text, expected, verdict) => {
+        const group = query('[aria-label="자동 검사 결과 필터"]');
+        const chip = Array.from(group.querySelectorAll("button")).find(el => el.textContent === text + " " + expected);
+        if (!chip) throw new Error("incorrect filter count " + text);
+        chip.click();
+        await wait(text, () => {
+          const tiles = Array.from(document.querySelectorAll(".tile"));
+          return chip.getAttribute("aria-pressed") === "true" && tiles.length === expected &&
+            tiles.every(tile => tile.textContent.includes(verdict));
+        });
+      };
+      await checkFilter("기초 검사 통과 · 미검수", passed, "기초 검사 통과");
+      await checkFilter("수동 검수 필요", manual, "수동 검수 필요");
+      await checkFilter("자동 재생성", retries, "재생성 · ");
+      await checkFilter("전체", count, "");
       const original = Array.from(document.querySelectorAll(".tile")).find(tile =>
         tile.textContent.includes("재생성 등록"));
       if (retries && !original) throw new Error("missing original");

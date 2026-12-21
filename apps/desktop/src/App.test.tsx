@@ -191,6 +191,35 @@ describe("desktop workflow with a test IPC adapter", () => {
     expect(screen.queryByText(/기초 검사 통과/)).toBeNull();
   });
 
+  it("keeps queued checks pending and filters automatic review candidates separately from trash", async () => {
+    const result: Job = { ...job, mode: "real", state: "succeeded", quality: "기초 검사 통과",
+      output: { width: 832, height: 1216, sha256: "a", modelHash: "b", graphHash: "c", serverVersion: "test", elapsedMs: 50 } };
+    vi.spyOn(api, "image").mockResolvedValue("data:image/png;base64,TEST");
+    vi.mocked(api.snapshot).mockResolvedValue({ ...snapshot, jobs: [
+      result, { ...result, id: "approved", latestReviewStatus: "approved" },
+      { ...result, id: "pending", quality: "검사 대기" },
+      { ...result, id: "original", quality: "재생성 등록 · 방패" },
+      { ...result, id: "again", retryOf: "original", quality: "수동 검수 필요 · 방패" },
+      { ...result, id: "removed", trashedAt: 1, quality: "검사 대기" },
+    ] });
+    await openStudio();
+    fireEvent.click(button(/작업 대기열/));
+    expect(button("완료 4")).toBeTruthy();
+    fireEvent.click(button("대기·진행 1"));
+    expect(screen.getByText("자동 검사 대기")).toBeTruthy();
+    fireEvent.click(button(/이미지 검수/));
+    fireEvent.click(button("기초 검사 통과 · 미검수 1"));
+    expect(screen.getAllByText("기초 검사 통과")).toHaveLength(1);
+    expect(screen.queryByText("채택")).toBeNull();
+    fireEvent.click(button("수동 검수 필요 1"));
+    expect(screen.getByText("재생성 · 수동 검수 필요 · 방패")).toBeTruthy();
+    fireEvent.click(button("자동 재생성 1"));
+    expect(screen.queryByText("재생성 등록 · 방패")).toBeNull();
+    fireEvent.click(button("휴지통 1"));
+    expect(screen.queryByRole("group", { name: "자동 검사 결과 필터" })).toBeNull();
+    expect(screen.getByText("검사 대기")).toBeTruthy();
+  });
+
   it("requires review before creating a proof and rechecks rights in the export request", async () => {
     const output = {
       width: 832, height: 1216, sha256: "a".repeat(64), modelHash: "b".repeat(64),

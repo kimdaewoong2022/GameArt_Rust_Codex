@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState } from "react";
 import { ArrowRight, CircleX, FileImage, Images, ListVideo, Pause, Play, RotateCw, ScanEye, Trash2, Undo2 } from "lucide-react";
 import { api, type Job, type Snapshot } from "./api";
-import { isTrashed, jobName, pending, successful, timestamp } from "./plan";
+import { awaitingCheck, isTrashed, jobName, pending, successful, timestamp } from "./plan";
 import { AssetAction, type MoveAsset } from "./AssetAction";
 import { JobProgress, Reduce, Resolve, timings } from "./JobControls";
 
@@ -36,7 +36,7 @@ function Empty({ gallery, workshop }: Pick<ResultProps, "workshop"> & { gallery?
 
 const filters = [
   ["전체", (_: Job) => true], ["대기·진행", pending],
-  ["완료", (job: Job) => successful(job) || job.state === "simulated"], ["확인 필요", attention],
+  ["완료", (job: Job) => (successful(job) && !awaitingCheck(job)) || job.state === "simulated"], ["확인 필요", attention],
 ] as const;
 
 export function Queue({ snapshot, busy, open, reuse, workshop, perform }: QueueProps) {
@@ -70,8 +70,8 @@ export function Queue({ snapshot, busy, open, reuse, workshop, perform }: QueueP
                 <small>{job.mode === "real" ? "실제 생성" : "시뮬레이션"} · 스타일 v{job.version} · {job.width} × {job.height}</small>
               </div>
               <div><code>{job.seed}</code><small>{timestamp(job.createdAt)} · 시도 {job.attempt}</small></div>
-              <span className={`tag ${attention(job) ? "warn" : successful(job) ? "ok" : pending(job) ? "accent" : ""}`}>
-                {isTrashed(job) ? "휴지통" : states[job.state] ?? job.state}
+              <span className={`tag ${attention(job) ? "warn" : pending(job) ? "accent" : successful(job) ? "ok" : ""}`}>
+                {isTrashed(job) ? "휴지통" : awaitingCheck(job) ? "자동 검사 대기" : states[job.state] ?? job.state}
               </span>
               <div className="actions">
                 {job.state === "queued" && <button className="outline" disabled={busy}
@@ -87,8 +87,8 @@ export function Queue({ snapshot, busy, open, reuse, workshop, perform }: QueueP
                   <Undo2 /></button>}
               </div>
             </div>
-            <JobProgress job={job} />
-            {successful(job) && job.quality && <small className={manualCheck(job) ? "quality warn" : "quality"}>자동 검사 · {job.quality}</small>}
+            {!awaitingCheck(job) && <JobProgress job={job} />}
+            {successful(job) && job.quality && !awaitingCheck(job) && <small className={manualCheck(job) ? "quality warn" : "quality"}>자동 검사 · {job.quality}</small>}
             {verify && <p className="warn">중복 방지를 위해 자동 재전송하지 않습니다. ComfyUI 이력에서 작업 {job.id}을 확인하세요.</p>}
             {job.error && <p className="danger">{job.error}</p>}
             {job.state === "needs_review" && <Resolve {...{ job, id, busy, perform }} />}
@@ -132,7 +132,7 @@ function Thumbnail({ projectId, job, open, move }: {
       <div className="row">
         <div><strong>{jobName(job)}</strong>
           <small>{trashed ? timestamp(job.trashedAt!) + " 이동" : `시드 ${job.seed} · v${job.version}`}</small>
-          {job.quality && <small>{job.quality}</small>}
+          {job.quality && <small className={manualCheck(job) ? "warn" : ""}>{job.retryOf && "재생성 · "}{job.quality}</small>}
         </div>
         {!trashed && <span className={`tag ${review === "채택" ? "ok" : ""}`}>{review}</span>}
       </div>
@@ -141,11 +141,20 @@ function Thumbnail({ projectId, job, open, move }: {
   </article>;
 }
 
+const reviewFilters = [
+  ["전체", (_: Job) => true],
+  ["기초 검사 통과 · 미검수", (j: Job) => !j.latestReviewStatus && j.quality === "기초 검사 통과"],
+  ["수동 검수 필요", manualCheck],
+  ["자동 재생성", (j: Job) => !!j.retryOf],
+] as const;
+
 export function Gallery({ snapshot, open, workshop, move }: ResultProps & { move: MoveAsset }) {
   const [trash, showTrash] = useState(false);
+  const [filter, setFilter] = useState(0);
   const live = snapshot.jobs.filter(successful).sort((a, b) => b.createdAt - a.createdAt);
   const removed = snapshot.jobs.filter(isTrashed).sort((a, b) => b.trashedAt! - a.trashedAt!);
-  const jobs = trash ? removed : live;
+  const hasChecks = live.some(j => j.quality);
+  const jobs = trash ? removed : hasChecks ? live.filter(reviewFilters[filter][1]) : live;
   return <div className="stack">
     <div className="row gallery-tabs">
       <div className="segmented">
@@ -154,10 +163,16 @@ export function Gallery({ snapshot, open, workshop, move }: ResultProps & { move
       </div>
       {trash && <p>원본과 검수 이력을 보관합니다. 복원 후 다시 사용할 수 있습니다.</p>}
     </div>
+    {!trash && hasChecks && <div className="flex" role="group" aria-label="자동 검사 결과 필터">
+      {reviewFilters.map(([label, matches], index) => <button key={label} className="chip"
+        aria-pressed={filter === index} onClick={() => setFilter(index)}>{label} {live.filter(matches).length}</button>)}
+    </div>}
     {jobs.length > 0 ? <div className="gallery">{jobs.map(job => <Thumbnail key={job.id} job={job} move={move}
       open={() => open(job)} projectId={snapshot.project.id} />)}</div> : trash ?
       <div className="panel placeholder empty"><Trash2 /><h2>휴지통이 비어 있습니다</h2>
         <button className="outline" onClick={() => showTrash(false)}>검수 목록으로 돌아가기</button></div> :
+      live.length ? <div className="panel placeholder empty"><h2>이 조건에 해당하는 이미지가 없습니다</h2>
+        <button className="outline" onClick={() => setFilter(0)}>전체 이미지 보기</button></div> :
       <Empty gallery workshop={workshop} />}
   </div>;
 }

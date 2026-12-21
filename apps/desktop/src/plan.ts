@@ -119,7 +119,8 @@ export function buildBatch(draft: Draft): Batch | string {
   return { ...batch, scene: clean(batch.scene), locks: clean(batch.locks),
     seeds: Array.from({ length: count }, (_, i) => String(BigInt(seed) + BigInt(i))) };
 }
-export const pending = (job: Job) => ["queued", "submitting", "submitted", "running", "saving"].includes(job.state);
+export const awaitingCheck = (job: Job) => successful(job) && job.quality === "검사 대기";
+export const pending = (job: Job) => awaitingCheck(job) || ["queued", "submitting", "submitted", "running", "saving"].includes(job.state);
 export const isTrashed = (job: Job) => job.trashedAt != null;
 export const successful = (job: Job) => !isTrashed(job) && job.state === "succeeded" && job.mode === "real" && !!job.output;
 export function timestamp(value: number) {
