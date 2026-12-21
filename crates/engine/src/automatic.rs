@@ -11,6 +11,8 @@ mod eyewear;
 mod front;
 #[path = "automatic_hair.rs"]
 mod hair;
+#[path = "automatic_hat.rs"]
+mod hat;
 
 pub(crate) fn assess(
     studio: &Studio,
@@ -347,6 +349,16 @@ pub fn plan(studio: &Studio, pid: &str, rid: &str, version: u32, seed: u64) -> R
                 b["faceMask"] = json!(mask);
                 b["prompt"] = json!(
                     "Keep the opaque goggles and the exact framing. Express the emotion with the mouth and cheeks only."
+                );
+            } else if let Some(mask) = hat::mask(
+                &im,
+                top,
+                height,
+                gameart_studio::PortraitCrop { x, y, size },
+            ) {
+                b["faceMask"] = json!(mask);
+                b["prompt"] = json!(
+                    "Keep the exact hat, brim and framing. Change only the expression of the face under the hat."
                 );
             }
         } else if let [prop] = gear.as_slice() {

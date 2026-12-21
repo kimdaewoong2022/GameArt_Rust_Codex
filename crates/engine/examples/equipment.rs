@@ -7,7 +7,17 @@ use support::generate;
 use uuid::Uuid;
 
 const BASE: &str = "A single original adult fantasy adventurer in a neutral standing pose facing straight towards the viewer. Show the entire body centered on a plain ivory paper background, from the top of the head to both boots, including all equipment with generous empty margins on every side. Detailed stylized painted game character art, fine dark ink outlines, clean flat colors with soft shading.";
-const CASES: [(&str, &str, &str); 6] = [
+const CASES: [(&str, &str, &str); 8] = [
+    (
+        "alchemist",
+        "28423",
+        "An adult alchemist with warm tan skin, wavy chestnut hair and a tall pointed purple wizard hat with a broad brim, a gold star pin and a lavender band. Her face is clearly visible under the brim. She wears an ankle length dark violet tunic with gold trim and black leather boots. Her hands are empty.",
+    ),
+    (
+        "officer",
+        "28424",
+        "An adult marching band officer with short black hair, a clean shaven face and a tall navy shako hat with gold piping, a bright red upright plume and brass badge. Navy jacket with gold buttons, white pants and dark boots. Both hands are visible, empty and at his sides.",
+    ),
     (
         "pilot",
         "28422",
