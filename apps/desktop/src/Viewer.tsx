@@ -1,9 +1,13 @@
 import * as Dialog from "@radix-ui/react-dialog";
 import { useEffect, useState } from "react";
 import { CheckCheck, Download, LoaderCircle, Undo2, X, ZoomIn } from "lucide-react";
-import { api, type Job, type Review, type ReviewInput, type Snapshot } from "./api";
+import { api, type Job, type Reference, type Review, type ReviewInput, type Snapshot } from "./api";
+import { directionSummary } from "./ArtDirection";
+import { timings } from "./JobControls";
+import { RightsPanel } from "./RightsPanel";
 import { jobName, successful, timestamp } from "./plan";
 import { decisions } from "./Results";
+import { StyleHistory } from "./ProjectForm";
 import { useReferences } from "./ReferencePicker";
 import { useImage } from "./useImage";
 
@@ -61,8 +65,14 @@ function History({ projectId, job, reuse }: { projectId: string; job: Job; reuse
   const out = job.output!;
   return <section className="stack">
     <button className="outline" onClick={reuse}><Undo2 />설정 불러오기</button>
+    <StyleHistory projectId={projectId} version={job.version} />
     <p lang="en" className="readable">{job.prompt}</p>
     <dl>
+      {job.parentJobId && <div><dt>기준본 작업</dt><dd>{job.parentJobId}</dd></div>}
+      {job.revisionOf && <div><dt>수정 원본</dt><dd>{job.revisionOf}</dd></div>}
+      {job.reducedFrom && <div><dt>해상도 축소 전 작업</dt><dd>{job.reducedFrom}</dd></div>}
+      {timings(job) && <div><dt>구간별 시간</dt><dd>{timings(job)}</dd></div>}
+      {directionSummary(job) && <div><dt>장면 및 고정 요소</dt><dd className="readable">{directionSummary(job)}</dd></div>}
       {job.referenceId && <ReferenceHistory projectId={projectId} id={job.referenceId} />}
       {[
         ["작업 ID", job.id], ["등록", timestamp(job.createdAt)], ["시드", job.seed], ["스타일", "v" + job.version],
@@ -104,12 +114,13 @@ function Export({ projectId, job, busy, act }: {
   </form>;
 }
 
-export function Viewer({ snapshot, job, close, reuse, changed }: {
+export function Viewer({ snapshot, job, close, reuse, changed, derive }: {
   snapshot: Snapshot;
   job: Job;
   close: () => void;
   reuse: () => void;
   changed: () => void;
+  derive?: (reference?: Reference) => void;
 }) {
   const projectId = snapshot.project.id;
   const [tab, setTab] = useState("검수");
@@ -144,7 +155,7 @@ export function Viewer({ snapshot, job, close, reuse, changed }: {
         <Comparison job={job} snapshot={snapshot} src={image.src} />
         <aside>
           <div className="segmented">
-            {["검수", "생성 이력", "시안 출력"].map(name =>
+            {["검수", "생성 이력", "권리", "시안 출력"].map(name =>
               <button key={name} aria-pressed={tab === name} disabled={busy}
                 onClick={() => { setTab(name); setNotice(""); }}>{name}</button>)}
           </div>
@@ -152,6 +163,7 @@ export function Viewer({ snapshot, job, close, reuse, changed }: {
           {busy && <LoaderCircle className="spin" />}
           {notice && <p role="status" className="ok">{notice}</p>}
           {tab === "생성 이력" && <History projectId={projectId} job={job} reuse={reuse} />}
+          {tab === "권리" && <RightsPanel projectId={projectId} jobId={job.id} changed={changed} operating={setBusy} />}
           {tab === "검수" && <form className="stack" onSubmit={e => {
             e.preventDefault();
             if (!valid || !rows || !image.src) return;
@@ -161,6 +173,11 @@ export function Viewer({ snapshot, job, close, reuse, changed }: {
               setInput({ ...input, checklist: [], notes: "" });
             });
           }}>
+            {derive && rows?.length && image.src ? rows[0].status === "approved" ?
+              <button type="button" className="outline" disabled={busy}
+                onClick={() => void act(async () => derive(await api.derive(projectId, job.id)))}>기준본으로 파생 제작</button> :
+              <button type="button" className="outline" disabled={busy}
+                onClick={() => derive()}>검수 지시로 수정본 만들기</button> : null}
             <div className="form-grid">
               {items.map(item => <label key={item} className="flex"><input type="checkbox"
                 checked={input.checklist.includes(item)} onChange={e => setInput({ ...input, checklist: e.target.checked ?

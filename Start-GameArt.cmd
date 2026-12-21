@@ -1,7 +1,9 @@
 @echo off
 setlocal
 cd /d "%~dp0"
-if not exist "target\release\gameart.exe" (
+set "APP=target\desktop\release\gameart.exe"
+if not exist "%APP%" set "APP=target\release\gameart.exe"
+if not exist "%APP%" (
   echo Build the desktop app first. See README.md.
   pause
   exit /b 1
@@ -19,5 +21,9 @@ echo Waiting for local ComfyUI...
 if errorlevel 1 echo ComfyUI is not ready yet. Check the server window and repeat diagnostics.
 :desktop
 tasklist /fi "imagename eq gameart.exe" /nh | findstr /i /b "gameart.exe" >nul
-if not errorlevel 1 exit /b 0
-start "" "target\release\gameart.exe"
+if not errorlevel 1 (
+  echo GameArt is already running. Close the old window first to start an updated build.
+  pause
+  exit /b 0
+)
+start "" "%APP%"

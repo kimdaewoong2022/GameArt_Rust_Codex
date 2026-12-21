@@ -1,15 +1,23 @@
 use rusqlite::{Connection, OptionalExtension, Row, TransactionBehavior::Immediate, params};
 
 use crate::{
-    Batch, Combo, Error, Job, Output, Result, Snapshot, Studio, check_file, id, now, preview_batch,
-    project,
+    Batch, Combo, Error, Job, Output, Result, Snapshot, Studio, check_file, id,
+    model::preview_with_feedback, now, project,
 };
 
 const JOB_SQL: &str = "
 SELECT j.id, j.batch_id, r.version, r.kind, r.mode, j.view, j.seed_text, j.prompt,
        r.width, r.height, j.state, j.sequence, j.attempt, j.error, j.created_at, a.output_json,
-       coalesce(json_extract(r.batch_json, '$.trendIds'), '[]'), r.reference_id
-FROM jobs j JOIN recipes r ON r.batch_id=j.batch_id LEFT JOIN assets a ON a.job_id=j.id";
+       coalesce(json_extract(r.batch_json, '$.trendIds'), '[]'), r.reference_id,
+       coalesce(m.cancel_requested,0),m.progress_json,coalesce(m.timings_json,'{}'),d.original_id,
+       (SELECT json_extract(v.input_json,'$.status') FROM reviews v WHERE v.asset_id=a.id ORDER BY v.rowid DESC LIMIT 1),
+       json_extract(r.batch_json,'$.prompt'),l.parent_job_id,l.revision_of,
+       coalesce(json_extract(r.batch_json,'$.locks'),'{}'),coalesce(json_extract(r.batch_json,'$.scene'),'{}')
+FROM jobs j JOIN recipes r ON r.batch_id=j.batch_id LEFT JOIN assets a ON a.job_id=j.id
+LEFT JOIN attempts t ON t.job_id=j.id AND t.attempt_no=j.attempt AND j.state!='queued'
+LEFT JOIN attempt_metrics m ON m.attempt_id=t.id
+LEFT JOIN reductions d ON d.job_id=j.id
+LEFT JOIN lineage l ON l.batch_id=j.batch_id";
 
 fn read_job(row: &Row<'_>) -> Result<Job> {
     Ok(Job {
@@ -30,6 +38,20 @@ fn read_job(row: &Row<'_>) -> Result<Job> {
         created_at: row.get(14)?,
         trend_ids: serde_json::from_str(&row.get::<_, String>(16)?)?,
         reference_id: row.get(17)?,
+        cancel_requested: row.get(18)?,
+        progress: row
+            .get::<_, Option<String>>(19)?
+            .as_deref()
+            .map(serde_json::from_str)
+            .transpose()?,
+        timings: serde_json::from_str(&row.get::<_, String>(20)?)?,
+        reduced_from: row.get(21)?,
+        latest_review_status: row.get(22)?,
+        base_prompt: row.get(23)?,
+        parent_job_id: row.get(24)?,
+        revision_of: row.get(25)?,
+        locks: serde_json::from_str(&row.get::<_, String>(26)?)?,
+        scene: serde_json::from_str(&row.get::<_, String>(27)?)?,
         output: row
             .get::<_, Option<String>>(15)?
             .as_deref()
@@ -38,7 +60,7 @@ fn read_job(row: &Row<'_>) -> Result<Job> {
     })
 }
 
-fn job(conn: &Connection, jid: &str) -> Result<Job> {
+pub(super) fn job(conn: &Connection, jid: &str) -> Result<Job> {
     let mut stmt = conn.prepare(&format!("{JOB_SQL} WHERE j.id=?1"))?;
     let mut rows = stmt.query([jid])?;
     read_job(
@@ -78,6 +100,7 @@ fn pending_recovery(conn: &Connection) -> Result<Option<(String, String, u16)>> 
 
 enum Event<'a> {
     Cancel,
+    Cancelled,
     Retry,
     Submitted(&'a str, u16),
     Resume,
@@ -116,22 +139,51 @@ impl Studio {
     }
 
     pub fn preview_batch(&self, pid: &str, batch: &Batch) -> Result<Vec<Combo>> {
-        let combos = preview_batch(batch)?;
-        let conn = self.connection(pid)?;
-        if let Some(rid) = &batch.reference_id {
-            self.checked_reference(&conn, pid, rid)?;
-        }
-        Ok(combos)
+        self.preview(pid, batch)
+    }
+
+    pub fn preview(&self, pid: &str, batch: &Batch) -> Result<Vec<Combo>> {
+        let mut conn = self.connection(pid)?;
+        let tx = conn.transaction()?;
+        let mut draft = batch.clone();
+        let feedback = self.prepare(&tx, pid, &mut draft)?;
+        preview_with_feedback(&draft, feedback.as_ref())
     }
 
     pub fn enqueue_batch(&self, pid: &str, batch: Batch) -> Result<()> {
-        let combos = preview_batch(&batch)?;
+        self.insert_batch(pid, batch, None)
+    }
+
+    pub(super) fn insert_batch(
+        &self,
+        pid: &str,
+        mut batch: Batch,
+        reduction: Option<&str>,
+    ) -> Result<()> {
+        let mut conn = self.connection(pid)?;
+        let tx = conn.transaction_with_behavior(Immediate)?;
+        let feedback = self.prepare(&tx, pid, &mut batch)?;
+        let combos = preview_with_feedback(&batch, feedback.as_ref())?;
         if !combos.iter().any(|c| c.selected) {
             return Err(Error::Invalid("한 조합 이상 선택하세요."));
         }
         let json = serde_json::to_string(&batch)?;
-        let mut conn = self.connection(pid)?;
-        let tx = conn.transaction_with_behavior(Immediate)?;
+        if let Some(original) = reduction {
+            let previous = job(&tx, original)?;
+            if previous.state != "failed"
+                || !previous
+                    .error
+                    .as_deref()
+                    .is_some_and(|e| e.contains("GPU_OOM"))
+                || previous.width < batch.width
+                || previous.height < batch.height
+                || previous.width * previous.height <= batch.width * batch.height
+            {
+                return Err(Error::Invalid(
+                    "GPU 메모리 부족으로 실패한 작업의 크기를 줄여 다시 요청하세요.",
+                ));
+            }
+        }
         let existing: Option<String> = tx
             .query_row(
                 "SELECT batch_json FROM recipes WHERE batch_id=?1",
@@ -147,9 +199,6 @@ impl Studio {
                     "이미 사용한 일괄 작업 번호입니다. 새 작업으로 등록하세요.",
                 ))
             };
-        }
-        if let Some(rid) = &batch.reference_id {
-            self.checked_reference(&tx, pid, rid)?;
         }
         let matched = tx.query_row(
             "SELECT count(*) FROM trends t JOIN json_each(?1, '$.trendIds') i ON t.id=i.value",
@@ -169,13 +218,18 @@ impl Studio {
         if rows != 1 {
             return Err(Error::Invalid("이 프로젝트에 해당 스타일 버전이 없습니다."));
         }
+        if batch.parent_job_id.is_some() || batch.revision_of.is_some() {
+            tx.execute("INSERT INTO lineage(batch_id,parent_job_id,revision_of,feedback_json) VALUES(?1,?2,?3,?4)",
+                params![batch.batch_id,batch.parent_job_id,batch.revision_of,feedback.as_ref().map(serde_json::to_string).transpose()?])?;
+        }
         let created_at = now();
         for c in combos.into_iter().filter(|c| c.selected) {
+            let jid = id();
             tx.execute(
                 "INSERT INTO jobs(id,batch_id,ordinal,view,seed_text,prompt,created_at)
                  VALUES(?1,?2,?3,?4,?5,?6,?7)",
                 params![
-                    id(),
+                    jid,
                     batch.batch_id,
                     c.index,
                     c.view,
@@ -184,6 +238,12 @@ impl Studio {
                     created_at
                 ],
             )?;
+            if let Some(original) = reduction {
+                tx.execute(
+                    "INSERT INTO reductions(job_id,original_id) VALUES(?1,?2)",
+                    params![jid, original],
+                )?;
+            }
         }
         tx.commit()?;
         Ok(())
@@ -215,9 +275,14 @@ impl Studio {
             "UPDATE jobs SET state=?1,sequence=?2,attempt=?3 WHERE id=?4 AND state='queued'",
             params![job.state, job.sequence, job.attempt, jid],
         )?;
+        let attempt_id = id();
         tx.execute(
             "INSERT INTO attempts(id,job_id,attempt_no,output_prefix,started_at) VALUES(?1,?2,?3,?4,?5)",
-            params![id(), jid, job.attempt, format!("gameart/{jid}_{}", job.attempt), now()],
+            params![attempt_id, jid, job.attempt, format!("gameart/{jid}_{}", job.attempt), now()],
+        )?;
+        tx.execute(
+            "INSERT INTO attempt_metrics(attempt_id) VALUES(?1)",
+            [&attempt_id],
         )?;
         tx.commit()?;
         Ok(Some(job))
@@ -227,20 +292,15 @@ impl Studio {
         self.transition(pid, jid, Event::Cancel)
     }
 
+    pub fn cancelled(&self, pid: &str, jid: &str) -> Result<()> {
+        self.transition(pid, jid, Event::Cancelled)
+    }
+
     pub fn retry_job(&self, pid: &str, jid: &str) -> Result<()> {
         self.transition(pid, jid, Event::Retry)
     }
 
     pub fn submitted(&self, pid: &str, jid: &str, prompt_id: &str, port: u16) -> Result<()> {
-        if prompt_id.is_empty()
-            || prompt_id.len() > 256
-            || port == 0
-            || !prompt_id
-                .bytes()
-                .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
-        {
-            return Err(Error::Invalid("생성 서버의 응답 번호와 포트를 확인하세요."));
-        }
         self.transition(pid, jid, Event::Submitted(prompt_id, port))
     }
 
@@ -282,17 +342,30 @@ impl Studio {
         let mut resume_after_pause = false;
         let next = match (job.state.as_str(), event) {
             ("queued", Event::Cancel) => "cancelled",
+            ("submitting" | "submitted" | "running", Event::Cancel)
+                if real && !job.cancel_requested =>
+            {
+                tx.execute(
+                    "UPDATE attempt_metrics SET cancel_requested=1 WHERE attempt_id=(
+                  SELECT id FROM attempts WHERE job_id=?1 AND attempt_no=?2)",
+                    params![jid, job.attempt],
+                )?;
+                job.state.as_str()
+            }
+            ("submitting" | "submitted" | "running", Event::Cancelled) if job.cancel_requested => {
+                "cancelled"
+            }
             ("failed", Event::Retry) => {
+                if real {
+                    crate::rights::check_planning(&tx, &job.trend_ids)?;
+                }
                 if let Some(rid) = &job.reference_id {
                     self.checked_reference(&tx, pid, rid)?;
                 }
                 "queued"
             }
             ("submitting", Event::Submitted(prompt_id, port)) if real => {
-                tx.execute(
-                    "UPDATE attempts SET prompt_id=?1,port=?2 WHERE job_id=?3 AND attempt_no=?4",
-                    params![prompt_id, port, jid, job.attempt],
-                )?;
+                crate::monitoring::persist_prompt(&tx, &job, prompt_id, port)?;
                 "submitted"
             }
             ("needs_review", Event::Resume)
@@ -303,7 +376,7 @@ impl Studio {
                 "submitted"
             }
             ("submitted", Event::Running) => "running",
-            ("submitted" | "running", Event::Saving) => "saving",
+            ("submitted" | "running", Event::Saving) if !job.cancel_requested => "saving",
             ("submitting", Event::Simulated) if !real => "simulated",
             ("saving", Event::Saved(output)) if real => {
                 output.validate(&job)?;
@@ -343,7 +416,11 @@ impl Studio {
             params![next, error, jid],
         )?;
         if !resume_after_pause
-            && matches!(next, "succeeded" | "simulated" | "failed" | "needs_review")
+            && job.state != "queued"
+            && matches!(
+                next,
+                "succeeded" | "simulated" | "failed" | "needs_review" | "cancelled"
+            )
         {
             tx.execute(
                 "UPDATE attempts SET finished_at=?1,error=?2 WHERE job_id=?3 AND attempt_no=?4",

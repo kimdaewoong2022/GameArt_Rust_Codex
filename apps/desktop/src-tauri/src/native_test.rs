@@ -1,0 +1,64 @@
+//! Opt-in Windows integration test against the real Tauri IPC and built React assets.
+//! A separate data directory prevents this test from opening existing user projects.
+use super::*;
+use std::sync::mpsc;
+use tauri::WebviewWindowBuilder;
+
+#[test]
+#[ignore = "requires Windows WebView2 and a built frontend"]
+fn standalone_webview() {
+    let home = tempfile::tempdir().unwrap();
+    let root = home.path().to_owned();
+    let mut context = tauri::generate_context!();
+    let window = context.config_mut().app.windows.pop().unwrap();
+    context.config_mut().identifier = "studio.gameart.klein.tests".into();
+    let (send, receive) = mpsc::channel();
+    let gpu = std::env::var("GAMEART_GPU_SMOKE").is_ok_and(|v| v == "1");
+    if !gpu {
+        // Two unoccupied loopback ports. Do not change the user's server settings.
+        let comfy = std::net::TcpListener::bind(("127.0.0.1", 0)).unwrap();
+        let planner = std::net::TcpListener::bind(("127.0.0.1", 0)).unwrap();
+        std::fs::write(
+            root.join("settings.json"),
+            format!(
+                r#"{{"modelDir":"","comfyPort":{},"lmPort":{}}}"#,
+                comfy.local_addr().unwrap().port(),
+                planner.local_addr().unwrap().port()
+            ),
+        )
+        .unwrap();
+    }
+    let app = desktop()
+        .any_thread()
+        .setup(move |app| {
+            start_engine(app, &root)?;
+            let script = include_str!("native_test.js")
+                .replace("/*GPU*/false", if gpu { "true" } else { "false" });
+            WebviewWindowBuilder::from_config(app, &window)?
+                .visible(false)
+                .data_directory(root.join("webview"))
+                .initialization_script(&script)
+                .on_document_title_changed(move |window, title| {
+                    if title.starts_with("QA:") {
+                        let _ = send.send(title);
+                        window.app_handle().exit(0);
+                    }
+                })
+                .build()?;
+            let handle = app.handle().clone();
+            thread::spawn(move || {
+                thread::sleep(Duration::from_secs(120));
+                handle.exit(1);
+            });
+            Ok(())
+        })
+        .build(context)
+        .expect("build test WebView");
+    let status = app.run_return(|_, _| {});
+    let report = receive
+        .try_recv()
+        .expect("WebView did not report a result in 120s");
+    println!("{report}");
+    assert_eq!(status, 0);
+    assert!(report.starts_with("QA:PASS"), "{report}");
+}

@@ -1,5 +1,7 @@
 //! Blocking I/O lives on the dedicated queue worker and Tauri blocking pool.
 mod comfy;
+mod delivery;
+pub use delivery::{Delivery, Item, deliver};
 mod diagnostics;
 mod graph;
 mod media;
@@ -11,7 +13,7 @@ pub use planning::{Brief, Plan};
 mod weights;
 
 use anyhow::{Context, Result, ensure};
-use comfy::Local;
+use comfy::{Local, Run};
 use diagnostics::Verified;
 pub use diagnostics::{Diagnosis, Settings};
 use gameart_studio::{Batch, Job, Output, Studio};
@@ -82,14 +84,27 @@ impl Engine {
     }
 
     pub fn enqueue(&self, pid: &str, batch: Batch) -> Result<()> {
-        if batch.mode == "real" {
+        self.check_submission(pid, &batch.mode, batch.reference_id.as_deref())?;
+        self.studio.enqueue_batch(pid, batch)?;
+        Ok(())
+    }
+
+    /// The caller must approve the exact smaller dimensions. The original attempt stays failed.
+    pub fn reduced_job(&self, pid: &str, jid: &str, width: u32, height: u32) -> Result<Job> {
+        let job = self.studio.job(pid, jid)?;
+        self.check_submission(pid, &job.mode, job.reference_id.as_deref())?;
+        Ok(self.studio.reduced_job(pid, jid, width, height)?)
+    }
+
+    fn check_submission(&self, pid: &str, mode: &str, reference_id: Option<&str>) -> Result<()> {
+        if mode == "real" {
             let verified = self.verified.lock().unwrap();
             ensure!(
                 verified.allowed(),
                 "MODEL_MISSING · 모델과 로컬 서버를 진단한 뒤 다시 시도하세요."
             );
             ensure!(
-                if batch.reference_id.is_some() {
+                if reference_id.is_some() {
                     verified.edit_ready
                 } else {
                     verified.ready
@@ -98,10 +113,9 @@ impl Engine {
             );
             diagnostics::space(fs2::available_space(&self.base)?)?;
         }
-        if let Some(rid) = &batch.reference_id {
+        if let Some(rid) = reference_id {
             reference::checked(&self.studio, pid, rid)?;
         }
-        self.studio.enqueue_batch(pid, batch)?;
         Ok(())
     }
 
@@ -181,14 +195,26 @@ impl Engine {
         existing: Option<String>,
         unknown: &mut bool,
     ) -> Result<()> {
-        let start = Instant::now();
         let jid = &job.id;
         let port = verified.settings.comfy_port;
         let client = Local::new(port)?;
+        let run = Run::new(
+            &self.studio,
+            pid,
+            job,
+            port,
+            verified.settings.dedicated_comfy,
+        );
+        let resumed = Instant::now();
+        if existing.is_none() && run.cancelling()? {
+            return run.cancelled(false);
+        }
         let edit = job.reference_id.is_some();
         let version = client.preflight(edit)?;
-        let prompt_id = if let Some(id) = existing {
-            id
+        let (prompt_id, events) = if let Some(id) = existing {
+            // A restarted worker never replaces an existing ComfyUI session or resends the prompt.
+            run.time("reconnect", resumed.elapsed())?;
+            (id, None)
         } else {
             diagnostics::space(fs2::available_space(&self.base)?)?;
             ensure!(
@@ -200,17 +226,42 @@ impl Engine {
                 .as_deref()
                 .map(|rid| reference::checked(&self.studio, pid, rid).map(|(_, bytes)| bytes))
                 .transpose()?;
-            let id = client.submit(job, reference, unknown)?;
+            let events = run.connect();
+            let Some(id) = client.submit(&run, reference, unknown)? else {
+                return run.cancelled(false);
+            };
             self.studio.submitted(pid, jid, &id, port)?;
-            id
+            (id, events)
         };
-        let name = client.monitor(job, &prompt_id, unknown, || {
-            Ok(self.studio.running(pid, jid)?)
-        })?;
-        self.studio.saving(pid, jid)?;
+        let Some(name) = client.monitor(&run, &prompt_id, unknown, events)? else {
+            return Ok(());
+        };
+        // Saving and cancelling race for a single atomic transition.
+        if let Err(e) = self.studio.saving(pid, jid) {
+            if run.cancelling()? {
+                return run.cancelled(true);
+            }
+            return Err(e.into());
+        }
         diagnostics::space(fs2::available_space(&self.base)?)?;
+        let transfer = Instant::now();
         let bytes = client.download(&name)?;
-        let sha256 = media::save(&self.studio, pid, job, &bytes).context("이미지 저장 실패")?;
+        run.time("download", transfer.elapsed())?;
+        let save = Instant::now();
+        let sha256 = media::save(&self.studio, pid, job, &bytes)
+            .map_err(|err| {
+                if err.chain().any(|cause| {
+                    cause
+                        .downcast_ref::<std::io::Error>()
+                        .is_some_and(|e| e.kind() == std::io::ErrorKind::StorageFull)
+                }) {
+                    err.context("STORAGE_FULL · 공간 확보 후 저장을 재개하세요.")
+                } else {
+                    err
+                }
+            })
+            .context("이미지 저장 실패")?;
+        run.time("save", save.elapsed())?;
         let output = Output {
             width: job.width,
             height: job.height,
@@ -222,7 +273,7 @@ impl Engine {
                 graph_hash()
             },
             server_version: version,
-            elapsed_ms: start.elapsed().as_millis() as u64,
+            elapsed_ms: comfy::now_ms().saturating_sub(self.studio.attempt_started(pid, jid)?),
         };
         self.studio.succeed(pid, jid, output)?;
         Ok(())

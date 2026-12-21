@@ -3,7 +3,9 @@ import {
   ArrowRight, Check, ChevronDown, Dices, FileText, Layers3, ListChecks, LoaderCircle,
   Mountain, Palette, ScanFace, Settings2, Sparkles, TestTube2, UserRound,
 } from "lucide-react";
-import { api, type Batch, type Combo, type Kind, type Project } from "./api";
+import { api, type Batch, type Combo, type Job, type Kind, type Project } from "./api";
+import { ArtDirection } from "./ArtDirection";
+import { updateReference } from "./plan";
 import { buildBatch, editSamples, kinds, randomSeed, samples, stylePrompt, variantName, variants, type Draft } from "./plan";
 import { ReferencePicker } from "./ReferencePicker";
 import { useImage } from "./useImage";
@@ -11,6 +13,7 @@ import { Planner } from "./Planner";
 
 interface WorkshopProps {
   project: Project;
+  jobs: Job[];
   draft: Draft;
   setDraft: (draft: Draft) => void;
   switchKind: (kind: Kind) => void;
@@ -46,10 +49,11 @@ function usePreview(projectId: string, draft: Draft) {
   return { batch, message: result.error, combos: result.combos };
 }
 
-export function Workshop({ project, draft, setDraft, switchKind, busy, ready, paused, settings, onSubmit }: WorkshopProps) {
+export function Workshop({ project, jobs, draft, setDraft, switchKind, busy, ready, paused, settings, onSubmit }: WorkshopProps) {
   const { kind, width, height, views, seed, prompt, count, excluded, mode, referenceId } = draft;
   const [file, pick] = useState<File>();
   const reference = useImage(project.id, referenceId, "reference");
+  const parent = jobs.find(j => j.id === (draft.revisionOf || draft.parentJobId));
   const { combos, batch, message } = usePreview(project.id, draft);
   const selected = combos.filter(combo => combo.selected);
   const [customSize, setCustomSize] = useState(false);
@@ -69,7 +73,8 @@ export function Workshop({ project, draft, setDraft, switchKind, busy, ready, pa
           </button>)}
       </div>
       <ReferencePicker projectId={project.id} selected={referenceId} image={reference} file={file} pick={pick}
-        onSelect={id => patch({ referenceId: id })} />
+        onSelect={ref => setDraft(updateReference(draft, parent, jobs.find(j => j.id === ref?.parentJobId), ref))} />
+      <ArtDirection draft={draft} parent={parent} patch={patch} />
       <section>
         <div className="row">
           <label htmlFor="prompt">{referenceId ? "편집 프롬프트" : "프롬프트"} <small>영문 권장</small></label>

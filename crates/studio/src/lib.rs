@@ -1,8 +1,13 @@
 //! Game Art Studio의 프로젝트와 영속 작업 대기열.
+mod backup;
+mod lineage;
 mod model;
+mod monitoring;
 mod paths;
+mod publication;
 mod queue;
 mod references;
+mod rights;
 
 use std::{
     fs::{self, File},
@@ -10,11 +15,13 @@ use std::{
     time::{Duration, SystemTime, UNIX_EPOCH},
 };
 
+pub use backup::Backup;
 pub use model::*;
 use paths::{check_file, check_id, dir, file_if_present, id, lock_root};
 pub use references::{
     MAX_REFERENCE_AXIS, MAX_REFERENCE_PIXELS, MAX_REFERENCE_PNG, validate_reference_size,
 };
+pub use rights::{Decision, Rights, RightsInput, Source};
 use rusqlite::{Connection, OpenFlags, TransactionBehavior::Immediate, params};
 
 const SUBDIRS: &[&str] = &[
@@ -27,9 +34,13 @@ const SUBDIRS: &[&str] = &[
     "staging",
     "exports",
 ];
-const SCHEMA: &str = include_str!("../../../migrations/001_studio.sql");
-const TRENDS: &str = include_str!("../../../migrations/002_trends.sql");
-const REFERENCES: &str = include_str!("../../../migrations/003_reference_images.sql");
+const MIGRATIONS: &[&str] = &[
+    include_str!("../../../migrations/001_studio.sql"),
+    include_str!("../../../migrations/002_trends.sql"),
+    include_str!("../../../migrations/003_reference_images.sql"),
+    include_str!("../../../migrations/004_monitoring.sql"),
+    include_str!("../../../migrations/005_production.sql"),
+];
 
 pub type Result<T> = std::result::Result<T, Error>;
 
@@ -97,10 +108,11 @@ fn connect(folder: &Path, new: bool) -> Result<Connection> {
     conn.pragma_update(None, "trusted_schema", false)?;
     if new {
         conn.pragma_update(None, "journal_mode", "WAL")?;
-    } else if !matches!(
-        conn.pragma_query_value(None, "user_version", |r| r.get::<_, i64>(0))?,
-        1..=3
-    ) {
+    } else if !(1..=MIGRATIONS.len()).contains(&conn.pragma_query_value(
+        None,
+        "user_version",
+        |r| r.get::<_, usize>(0),
+    )?) {
         return Err(Error::Invalid(
             "지원하지 않는 프로젝트 데이터베이스 버전입니다.",
         ));
@@ -115,12 +127,16 @@ fn project(conn: &Connection) -> Result<Project> {
         [],
         |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
     )?;
+    parse_style(id, version, &json)
+}
+
+fn parse_style(id: String, version: u32, json: &str) -> Result<Project> {
     let ProjectInput {
         name,
         genre,
         aspect,
         style,
-    } = serde_json::from_str(&json)?;
+    } = serde_json::from_str(json)?;
     Ok(Project {
         id,
         name,
@@ -156,13 +172,13 @@ impl Studio {
         };
         for pid in studio.project_ids()? {
             let mut conn = studio.connection(&pid)?;
-            let version = conn.pragma_query_value(None, "user_version", |r| r.get::<_, i64>(0))?;
-            if version < 3 {
+            let version =
+                conn.pragma_query_value(None, "user_version", |r| r.get::<_, usize>(0))?;
+            if version < MIGRATIONS.len() {
                 let tx = conn.transaction_with_behavior(Immediate)?;
-                if version == 1 {
-                    tx.execute_batch(TRENDS)?;
+                for migration in &MIGRATIONS[version..] {
+                    tx.execute_batch(migration)?;
                 }
-                tx.execute_batch(REFERENCES)?;
                 tx.commit()?;
             }
             studio.recover(&pid)?;
@@ -215,9 +231,9 @@ impl Studio {
         }
         let mut conn = connect(&pending, true)?;
         let tx = conn.transaction_with_behavior(Immediate)?;
-        tx.execute_batch(SCHEMA)?;
-        tx.execute_batch(TRENDS)?;
-        tx.execute_batch(REFERENCES)?;
+        for migration in MIGRATIONS {
+            tx.execute_batch(migration)?;
+        }
         tx.execute(
             "INSERT INTO projects(id,active_version) VALUES(?1,1)",
             [&pid],
@@ -240,6 +256,21 @@ impl Studio {
         let project = append_style(&tx, pid, &input)?;
         tx.commit()?;
         Ok(project)
+    }
+
+    pub fn style_history(&self, pid: &str) -> Result<Vec<Project>> {
+        let conn = self.connection(pid)?;
+        let mut stmt = conn.prepare("SELECT version,input_json FROM style_revisions WHERE project_id=?1 ORDER BY version DESC")?;
+        let mut rows = stmt.query([pid])?;
+        let mut history = Vec::new();
+        while let Some(row) = rows.next()? {
+            history.push(parse_style(
+                pid.to_owned(),
+                row.get(0)?,
+                &row.get::<_, String>(1)?,
+            )?);
+        }
+        Ok(history)
     }
 
     pub fn project_dir(&self, pid: &str) -> Result<PathBuf> {

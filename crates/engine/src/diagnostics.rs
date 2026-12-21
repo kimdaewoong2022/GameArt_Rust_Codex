@@ -17,6 +17,9 @@ pub struct Settings {
     pub model_dir: String,
     pub comfy_port: u16,
     pub lm_port: u16,
+    /// Only explicitly dedicated instances accept scoped running-job interrupts.
+    #[serde(default)]
+    pub dedicated_comfy: bool,
 }
 
 impl Default for Settings {
@@ -25,6 +28,7 @@ impl Default for Settings {
             model_dir: String::new(),
             comfy_port: 8188,
             lm_port: 1234,
+            dedicated_comfy: false,
         }
     }
 }

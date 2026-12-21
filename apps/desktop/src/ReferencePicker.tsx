@@ -92,7 +92,7 @@ export function ReferencePicker({ projectId, selected, image, onSelect, file, pi
   projectId: string;
   selected?: string | null;
   image: { src: string; error: string };
-  onSelect: (id?: string) => void;
+  onSelect: (reference?: Reference) => void;
   file?: File;
   pick: (file?: File) => void;
 }) {
@@ -113,7 +113,7 @@ export function ReferencePicker({ projectId, selected, image, onSelect, file, pi
     {items.length || selected ? <div className="flex reference-selection">
       {image.src && <img alt="선택한 참조 이미지" src={image.src} />}
       <select className="stretch" aria-label="프로젝트 참조 이미지" value={selected ?? ""}
-        onChange={e => onSelect(e.target.value || undefined)}>
+        onChange={e => onSelect(items.find(r => r.id === e.target.value))}>
         <option value="">참조 없이 시작</option>
         {selected && !items.some(r => r.id === selected) && <option value={selected}>참조 이미지 · {selected.slice(0, 8)}</option>}
         {items.map(r => <option key={r.id} value={r.id}>{r.name} · {r.width} × {r.height} · {r.sha256.slice(0, 8)}</option>)}
@@ -125,7 +125,7 @@ export function ReferencePicker({ projectId, selected, image, onSelect, file, pi
     {(image.error || error) && <p className="danger" role="alert">{image.error || error}</p>}
     {file && <ImportDialog file={file} projectId={projectId} cancel={() => pick()} apply={reference => {
       setItems(list => [reference, ...list.filter(item => item.id !== reference.id)]);
-      onSelect(reference.id);
+      onSelect(reference);
       pick();
     }} />}
   </section>;

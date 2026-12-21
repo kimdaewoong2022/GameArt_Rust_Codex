@@ -14,7 +14,7 @@ use std::{
 };
 use tempfile::{Builder, NamedTempFile};
 
-fn decode(bytes: &[u8], job: &Job) -> Result<DynamicImage> {
+pub(super) fn decode(bytes: &[u8], job: &Job) -> Result<DynamicImage> {
     ensure!(
         bytes.len() as u64 <= MAX_PNG && bytes.get(0..8) == Some(b"\x89PNG\r\n\x1a\n"),
         "PNG 파일 형식 오류"
@@ -64,7 +64,7 @@ pub(crate) fn save(studio: &Studio, pid: &str, job: &Job, bytes: &[u8]) -> Resul
     Ok(digest)
 }
 
-fn checked(studio: &Studio, pid: &str, job: &Job) -> Result<Vec<u8>> {
+pub(super) fn checked(studio: &Studio, pid: &str, job: &Job) -> Result<Vec<u8>> {
     ensure!(
         job.state == "succeeded" && job.mode == "real",
         "실제 생성이 완료된 작업만 열 수 있습니다."
@@ -84,7 +84,7 @@ pub fn image_data(studio: &Studio, pid: &str, jid: &str) -> Result<String> {
     Ok(format!("data:image/png;base64,{}", STANDARD.encode(bytes)))
 }
 
-fn safe_name(name: &str) -> bool {
+pub(super) fn safe_name(name: &str) -> bool {
     let upper = name.to_ascii_uppercase();
     let device = matches!(upper.as_str(), "CON" | "PRN" | "AUX" | "NUL")
         || ["COM", "LPT"].iter().any(|p| {
@@ -105,8 +105,7 @@ pub struct Proof<'a> {
     pub rights_confirmed: bool,
 }
 
-/// Internal proofing only. The external delivery gate requires a full source and
-/// rights ledger including expiry, scope, and revocation and is intentionally absent.
+/// Internal proofing only. Commercial delivery has a separate rights gate.
 pub fn export_png(
     studio: &Studio,
     pid: &str,
@@ -141,12 +140,19 @@ pub fn export_png(
     let clean = clean.into_inner();
     let exports = studio.project_dir(pid)?.join("exports");
     let target = exports.join(name);
-    ensure!(
-        !fs::read_dir(&exports)?
-            .any(|entry| entry
-                .is_ok_and(|e| e.file_name().to_string_lossy().eq_ignore_ascii_case(name))),
-        "이름이 중복됩니다. 다른 이름을 선택하세요."
-    );
+    let unique = || -> Result<()> {
+        for entry in fs::read_dir(&exports)? {
+            ensure!(
+                !entry?
+                    .file_name()
+                    .to_string_lossy()
+                    .eq_ignore_ascii_case(name),
+                "이름이 중복됩니다. 다른 이름을 선택하세요."
+            );
+        }
+        Ok(())
+    };
+    unique()?;
     let draft = Builder::new()
         .prefix("proof-")
         .tempdir_in(studio.staging_dir(pid)?)?;
@@ -169,11 +175,19 @@ pub fn export_png(
         private.join("record.json"),
         serde_json::to_vec_pretty(&log)?,
     )?;
-    ensure!(
-        serde_json::to_value(studio.reviews(pid, jid)?)? == log["reviewHistory"],
-        "검수 내용이 변경되었습니다. 다시 확인하세요."
-    );
-    fs::rename(draft.path(), &target)?;
+    studio.with_publication_lock(pid, || -> Result<()> {
+        ensure!(
+            serde_json::to_value(studio.reviews(pid, jid)?)? == log["reviewHistory"],
+            "검수 내용이 변경되었습니다. 다시 확인하세요."
+        );
+        ensure!(
+            studio.project_dir(pid)?.join("exports") == exports,
+            "출력 경로가 변경되었습니다."
+        );
+        unique()?;
+        fs::rename(draft.path(), &target)?;
+        Ok(())
+    })??;
     Ok(target.join("preview"))
 }
 

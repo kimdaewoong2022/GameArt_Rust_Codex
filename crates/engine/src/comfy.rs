@@ -14,6 +14,9 @@ use std::{
 };
 use uuid::Uuid;
 
+mod live;
+pub(crate) use live::{Run, now_ms};
+
 pub(crate) const MAX_PNG: u64 = 32 * 1024 * 1024;
 const MAX_JSON: u64 = 32 * 1024 * 1024;
 
@@ -132,10 +135,14 @@ impl Local {
     // must be reconciled by GET. Never resubmit a POST.
     pub fn submit(
         &self,
-        job: &Job,
+        run: &Run<'_>,
         reference: Option<Vec<u8>>,
         unknown: &mut bool,
-    ) -> Result<String> {
+    ) -> Result<Option<String>> {
+        let job = run.job;
+        if run.cancelling()? {
+            return Ok(None);
+        }
         let uploaded = match (&job.reference_id, reference) {
             (Some(rid), Some(bytes)) => Some(self.upload(rid, bytes)?),
             (None, None) => None,
@@ -144,10 +151,20 @@ impl Local {
         let requested = Uuid::new_v4().to_string();
         let payload = json!({
             "prompt":graph::build(job, uploaded.as_deref())?,
-            "client_id":Uuid::new_v4().to_string(),
+            "client_id":run.client_id,
             "prompt_id": requested,
             "extra_data":{"gameart_job_id":job.id,"gameart_attempt":job.attempt}
         });
+        if run.cancelling()? {
+            return Ok(None);
+        }
+        // Persist our own UUID before the first byte of the irreversible POST.
+        if let Err(err) = run.db.record_prompt(run.pid, &job.id, &requested, run.port) {
+            if run.cancelling()? {
+                return Ok(None);
+            }
+            return Err(err.into());
+        }
         *unknown = true;
         let response = self
             .http
@@ -166,7 +183,7 @@ impl Local {
                 && v["prompt_id"] == requested
                 && v["node_errors"].as_object().is_some_and(|o| o.is_empty())
             {
-                return Ok(requested);
+                return Ok(Some(requested));
             }
         }
         let history = self.read(&format!("/history/{requested}")).ok();
@@ -181,77 +198,9 @@ impl Local {
             matches == 1,
             "SUBMIT_UNKNOWN · 응답 유실. 중복 생성을 피하기 위해 서버 이력을 확인하세요."
         );
-        Ok(requested)
+        Ok(Some(requested))
     }
 
-    pub fn monitor(
-        &self,
-        job: &Job,
-        id: &str,
-        unknown: &mut bool,
-        mut on_running: impl FnMut() -> Result<()>,
-    ) -> Result<String> {
-        ensure!(
-            Uuid::parse_str(id)?.to_string() == id,
-            "올바르지 않은 서버 작업 ID"
-        );
-        let deadline = Instant::now() + Duration::from_secs(600);
-        let mut running = false;
-        let mut missing = 0;
-        loop {
-            let history = self.read(&format!("/history/{id}"))?;
-            if let Some(entry) = history.get(id) {
-                ensure!(
-                    owns(&entry["prompt"], job, id),
-                    "SUBMIT_UNKNOWN · 작업 소유 정보가 다릅니다."
-                );
-                let status = &entry["status"];
-                if status["status_str"] == "error" {
-                    *unknown = false;
-                    let msg = status["messages"].to_string().to_lowercase();
-                    if msg.contains("outofmemory")
-                        || msg.contains("out of memory")
-                        || msg.contains("cuda oom")
-                    {
-                        bail!(
-                            "GPU_OOM · GPU 메모리 부족. 메모리 사용량과 생성 해상도를 확인하세요."
-                        )
-                    }
-                    if msg.contains("no space left") || msg.contains("disk full") {
-                        bail!("STORAGE_FULL · 서버 디스크 공간 부족");
-                    }
-                    bail!(
-                        "INFERENCE_FAILED · ComfyUI에서 생성에 실패했습니다. 서버 기록을 확인하세요."
-                    )
-                }
-                ensure!(
-                    status["completed"] == true && status["status_str"] == "success",
-                    "서버 완료 상태를 확인할 수 없습니다."
-                );
-                return filename(entry, job);
-            }
-            let queue = self.read("/queue")?;
-            let active = queue["queue_running"]
-                .as_array()
-                .into_iter()
-                .flatten()
-                .any(|e| owns(e, job, id));
-            if active && !running {
-                on_running()?;
-                running = true;
-            }
-            if entries(&queue).any(|e| owns(e, job, id)) {
-                missing = 0;
-            } else {
-                missing += 1;
-            }
-            ensure!(
-                missing < 3 && Instant::now() < deadline,
-                "SUBMIT_UNKNOWN · 실행 기록을 확인할 수 없습니다. 이력을 확인하세요."
-            );
-            sleep(Duration::from_secs(2));
-        }
-    }
     pub fn download(&self, name: &str) -> Result<Vec<u8>> {
         let mut url = Url::parse(&format!("{}/view", self.base))?;
         url.query_pairs_mut()

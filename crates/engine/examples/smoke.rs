@@ -9,7 +9,10 @@ use uuid::Uuid;
 fn main() -> Result<()> {
     let mode = std::env::args().nth(1).unwrap_or_default();
     ensure!(
-        matches!(mode.as_str(), "" | "--generate" | "--simulate" | "--edit"),
+        matches!(
+            mode.as_str(),
+            "" | "--generate" | "--simulate" | "--edit" | "--edges"
+        ),
         "지원하지 않는 시험 모드"
     );
     let base = std::env::args_os().nth(2).map(PathBuf::from).unwrap_or(
@@ -61,18 +64,19 @@ fn main() -> Result<()> {
     if edit {
         return edit_fixture(&engine, pid);
     }
+    let edges = mode == "--edges";
     for (kind, width, height, seed, prompt) in [
         (
             "character",
-            832,
-            1216,
+            if edges { 512 } else { 832 },
+            if edges { 1536 } else { 1216 },
             "706113",
             "An original full-length character design illustration for a storybook exploration game. A young adult lighthouse keeper with short windblown silver hair and freckles, a long moss green hooded raincoat with a large mustard collar, brass boot buckles, dark teal trousers, sturdy brown boots. A glass seed lantern glowing amber hangs from a braided cord at her left hip. Three-quarter front view, one hand adjusting a tiny sprouting leaf on the lantern. Relaxed stance, entire figure with both boots visible, generous empty space above the head and below the feet. Single isolated figure on plain pale cream paper. Charming expressive face, crisp silhouette, delicate umber ink contours, hand-painted opaque gouache, golden dawn rim light, restrained detail.",
         ),
         (
             "background",
-            1280,
-            720,
+            if edges { 1536 } else { 1280 },
+            if edges { 512 } else { 720 },
             "706114",
             "Wide side-scrolling exploration game background painting of a tiny windswept coastal village on terraced sea cliffs at sunrise. One tall ivory lighthouse capped with a moss green copper dome rises on the left third, its warm lantern an amber jewel. Tiny green tiled roofs, low stone walls and twisted pines follow the winding cliff. A calm turquoise bay opens to the right with pale blue islands fading into luminous mist. Clear wide empty level cobbled walking path crossing the entire bottom quarter. View from the side, strong separation of planes, long golden light, quiet open sky with three distant gulls. Fine umber ink lines and richly textured hand-painted opaque gouache on paper, atmospheric perspective. Uninhabited environment art, no typography.",
         ),

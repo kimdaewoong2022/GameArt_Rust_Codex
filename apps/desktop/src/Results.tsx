@@ -2,6 +2,7 @@ import { useEffect, useRef, useState } from "react";
 import { ArrowRight, CircleX, FileImage, Images, ListVideo, Pause, Play, RotateCw, ScanEye, Undo2 } from "lucide-react";
 import { api, type Job, type Snapshot } from "./api";
 import { jobName, pending, successful, timestamp } from "./plan";
+import { JobProgress, Reduce, Resolve, timings } from "./JobControls";
 
 const states: Record<string, string> = {
   queued: "대기", submitting: "제출 중", submitted: "서버 대기", running: "실행 중", saving: "저장 중",
@@ -72,6 +73,10 @@ export function Queue({ snapshot, busy, open, reuse, workshop, perform }: QueueP
               <div className="actions">
                 {job.state === "queued" && <button className="outline" disabled={busy}
                   onClick={() => perform(() => api.cancel(id, job.id))}><CircleX />취소</button>}
+                {job.mode === "real" && ["submitting", "submitted", "running"].includes(job.state) &&
+                  <button className="outline" disabled={busy || job.cancelRequested}
+                    title="공유 서버에서 실행 중이라면 결과만 격리합니다."
+                    onClick={() => perform(() => api.cancel(id, job.id))}><CircleX />취소 요청</button>}
                 {job.state === "failed" && <button className="outline" disabled={busy}
                   onClick={() => perform(() => api.retry(id, job.id))}><RotateCw />재시도</button>}
                 {successful(job) && <button className="outline" onClick={() => open(job)}><ScanEye />검수</button>}
@@ -79,23 +84,29 @@ export function Queue({ snapshot, busy, open, reuse, workshop, perform }: QueueP
                   <Undo2 /></button>}
               </div>
             </div>
+            <JobProgress job={job} />
             {verify && <p className="warn">중복 방지를 위해 자동 재전송하지 않습니다. ComfyUI 이력에서 작업 {job.id}을 확인하세요.</p>}
             {job.error && <p className="danger">{job.error}</p>}
-            <details className="job-details"><summary>확정 프롬프트</summary><p lang="en">{job.prompt}</p></details>
+            {job.state === "needs_review" && <Resolve {...{ job, id, busy, perform }} />}
+            {job.state === "failed" && job.error?.includes("GPU_OOM") && <Reduce {...{ job, id, busy, perform }} />}
+            <details className="job-details"><summary>확정 프롬프트 및 처리 시간</summary><p lang="en">{job.prompt}</p>
+              {!!job.reducedFrom && <p>축소 전 작업 · {job.reducedFrom}</p>}
+              {timings(job) && <p>{timings(job)}</p>}
+            </details>
           </article>;
         })}
       </div>}
   </section>;
 }
 
-function Thumbnail({ projectId, job, open, revision }: {
-  projectId: string; job: Job; open: () => void; revision: number;
+function Thumbnail({ projectId, job, open }: {
+  projectId: string; job: Job; open: () => void;
 }) {
   const ref = useRef<HTMLButtonElement>(null);
   const [visible, setVisible] = useState(false);
   const [src, setSrc] = useState("");
   const [error, setError] = useState("");
-  const [review, setReview] = useState("확인 중");
+  const review = job.latestReviewStatus ? decisions[job.latestReviewStatus] : "미검수";
   useEffect(() => {
     const observer = new IntersectionObserver(entries => setVisible(entries[0].isIntersecting), { rootMargin: "250px" });
     observer.observe(ref.current!);
@@ -107,13 +118,6 @@ function Thumbnail({ projectId, job, open, revision }: {
     api.image(projectId, job.id).then(url => { if (current) setSrc(url); }).catch(e => { if (current) setError(String(e)); });
     return () => { current = false; };
   }, [projectId, job.id, visible]);
-  useEffect(() => {
-    if (!visible) return;
-    let current = true;
-    api.reviews(projectId, job.id).then(rows => { if (current) setReview(rows.length ? decisions[rows[0].status] : "미검수"); })
-      .catch(e => { if (current) setError(String(e)); });
-    return () => { current = false; };
-  }, [projectId, job.id, visible, revision]);
   return <button className="panel tile" onClick={open} ref={ref}>
     <div className="tile-image">{src ? <img src={src} alt={jobName(job)} /> : <FileImage />}</div>
     <div className="row">
@@ -124,9 +128,9 @@ function Thumbnail({ projectId, job, open, revision }: {
   </button>;
 }
 
-export function Gallery({ snapshot, open, workshop, revision }: ResultProps & { revision: number }) {
+export function Gallery({ snapshot, open, workshop }: ResultProps) {
   const jobs = snapshot.jobs.filter(successful).sort((a, b) => b.createdAt - a.createdAt);
   return !jobs.length ? <Empty gallery workshop={workshop} /> :
     <div className="gallery">{jobs.map(job => <Thumbnail key={job.id} job={job}
-      open={() => open(job)} projectId={snapshot.project.id} revision={revision} />)}</div>;
+      open={() => open(job)} projectId={snapshot.project.id} />)}</div>;
 }

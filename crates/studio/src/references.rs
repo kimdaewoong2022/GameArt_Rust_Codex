@@ -30,8 +30,9 @@ pub fn validate_reference_size(width: u32, height: u32) -> Result<()> {
     Ok(())
 }
 
-const SELECT: &str =
-    "SELECT id,name,width,height,sha256,rights_confirmed,created_at FROM reference_images";
+const SELECT: &str = "SELECT id,name,width,height,sha256,rights_confirmed,created_at,
+    (SELECT parent_job_id FROM reference_origins WHERE reference_id=reference_images.id)
+     FROM reference_images";
 const RIGHTS: Error = Error::Invalid("RIGHTS_BLOCKED · 참조 이미지 사용 권한을 확인하세요.");
 
 fn read_reference(row: &Row<'_>) -> rusqlite::Result<Reference> {
@@ -43,10 +44,11 @@ fn read_reference(row: &Row<'_>) -> rusqlite::Result<Reference> {
         sha256: row.get(4)?,
         rights_confirmed: row.get(5)?,
         created_at: row.get(6)?,
+        parent_job_id: row.get(7)?,
     })
 }
 
-fn confirmed(conn: &Connection, rid: &str) -> Result<Reference> {
+pub(super) fn confirmed(conn: &Connection, rid: &str) -> Result<Reference> {
     check_id(rid)?;
     let reference = conn
         .query_row(&format!("{SELECT} WHERE id=?1"), [rid], read_reference)
@@ -72,6 +74,56 @@ impl Studio {
         sha256: &str,
         rights_confirmed: bool,
         png: &[u8],
+    ) -> Result<Reference> {
+        self.store_reference(
+            pid,
+            name,
+            width,
+            height,
+            sha256,
+            rights_confirmed,
+            png,
+            None,
+        )
+    }
+
+    pub fn derive_reference(&self, pid: &str, jid: &str) -> Result<Reference> {
+        let j = self.job(pid, jid)?;
+        if j.state != "succeeded" || j.latest_review_status.as_deref() != Some("approved") {
+            return Err(Error::Invalid(
+                "채택된 결과만 기준본으로 등록할 수 있습니다.",
+            ));
+        }
+        let output = j.output.ok_or(Error::State)?;
+        let path = self.original_path(pid, jid)?;
+        check_file(&path)?;
+        if path.metadata()?.len() > MAX_REFERENCE_PNG {
+            return Err(Error::Invalid("기준본이 너무 큽니다."));
+        }
+        let bytes = fs::read(path)?;
+        self.store_reference(
+            pid,
+            &format!("기준본 {jid}.png"),
+            output.width,
+            output.height,
+            &output.sha256,
+            true,
+            &bytes,
+            Some(jid),
+        )
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn store_reference(
+        &self,
+        pid: &str,
+        name: &str,
+        width: u32,
+        height: u32,
+        sha256: &str,
+        rights_confirmed: bool,
+        png: &[u8],
+        parent: Option<&str>,
     ) -> Result<Reference> {
         if !rights_confirmed {
             return Err(RIGHTS);
@@ -106,11 +158,51 @@ impl Studio {
         let rid = id();
         let target = dir(folder.join("refs"))?.join(format!("{rid}.png"));
         let tx = conn.transaction_with_behavior(Immediate)?;
+        if crate::rights::revoked_copy(&tx, sha256, None)? {
+            return Err(Error::Invalid(
+                "RIGHTS_BLOCKED · 동일한 참조 이미지의 사용 권리가 철회되었습니다.",
+            ));
+        }
+        if let Some(jid) = parent {
+            let current = crate::queue::job(&tx, jid)?;
+            if current.state != "succeeded"
+                || current.latest_review_status.as_deref() != Some("approved")
+                || current.output.as_ref().map(|o| o.sha256.as_str()) != Some(sha256)
+            {
+                return Err(Error::State);
+            }
+            if let Some(existing) = tx
+                .query_row(
+                    "SELECT reference_id FROM reference_origins WHERE parent_job_id=?1",
+                    [jid],
+                    |r| r.get::<_, String>(0),
+                )
+                .optional()?
+            {
+                let path = self.checked_reference(&tx, pid, &existing)?;
+                let reference = confirmed(&tx, &existing)?;
+                drop(tx);
+                if reference.sha256 != sha256
+                    || format!("{:x}", Sha256::digest(fs::read(path)?)) != sha256
+                {
+                    return Err(Error::Invalid(
+                        "HASH_MISMATCH · 기준본 사본이 변경되었습니다.",
+                    ));
+                }
+                return Ok(reference);
+            }
+        }
         tx.execute(
             "INSERT INTO reference_images(id,name,width,height,sha256,rights_confirmed,created_at)
              VALUES(?1,?2,?3,?4,?5,?6,?7)",
             params![rid, name, width, height, sha256, rights_confirmed, now()],
         )?;
+        if let Some(jid) = parent {
+            tx.execute(
+                "INSERT INTO reference_origins(reference_id,parent_job_id) VALUES(?1,?2)",
+                params![rid, jid],
+            )?;
+        }
         let reference = confirmed(&tx, &rid)?;
         file.persist_noclobber(&target).map_err(|e| e.error)?;
         if let Err(error) = tx.commit() {
@@ -144,7 +236,7 @@ impl Studio {
         pid: &str,
         rid: &str,
     ) -> Result<PathBuf> {
-        confirmed(conn, rid)?;
+        crate::rights::check_use(conn, rid)?;
         let path = dir(self.folder(pid)?.join("refs"))?.join(format!("{rid}.png"));
         match check_file(&path) {
             Err(Error::Io(e)) if e.kind() == io::ErrorKind::NotFound => {

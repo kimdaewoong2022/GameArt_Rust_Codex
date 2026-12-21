@@ -30,8 +30,12 @@ export function Diagnostics({ saved, diagnosis, busy, run }: {
         {(["comfyPort", "lmPort"] as const).map(key =>
           <label key={key}>{key === "comfyPort" ? "ComfyUI 포트" : "LM Studio 포트 · 선택 사항"}
             <span className="flex"><code>127.0.0.1</code><input type="number" min={1} max={65535} required
-              value={fields[key] || ""} onChange={e => set({ ...fields, [key]: Number(e.target.value) })} /></span>
+              value={fields[key] || ""} onChange={e => set({ ...fields, [key]: Number(e.target.value),
+                ...(key === "comfyPort" ? { dedicatedComfy: false } : {}) })} /></span>
           </label>)}
+        <label className="flex"><input type="checkbox" checked={!!fields.dedicatedComfy}
+          onChange={e => set({ ...fields, dedicatedComfy: e.target.checked })} />이 앱 전용 ComfyUI 서버</label>
+        <p>전용 서버에서는 작업 소유권을 확인한 뒤 실행 중단을 요청합니다. 공유 서버에서 실행 중인 작업은 취소 시 결과를 격리합니다.</p>
         <button className="primary" disabled={busy}><RefreshCw className={busy ? "spin" : ""} />저장하고 다시 점검</button>
         <p>모델 무결성 확인 중에도 다른 화면에서 작업할 수 있습니다. LM Studio 없이도 직접 프롬프트를 작성할 수 있습니다.</p>
       </form>

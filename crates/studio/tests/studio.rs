@@ -46,6 +46,10 @@ fn batch(mode: &str) -> Batch {
         excluded: vec![],
         trend_ids: vec![],
         reference_id: None,
+        parent_job_id: None,
+        revision_of: None,
+        locks: Default::default(),
+        scene: Default::default(),
     }
 }
 
@@ -149,6 +153,9 @@ fn previous_style_and_exact_duplicate_survive_restart() {
 
     let studio = Studio::open(&base).unwrap();
     assert_eq!(studio.projects().unwrap()[0].style.palette, "이끼");
+    let history = studio.style_history(&pid).unwrap();
+    assert_eq!((history[0].version, history[1].version), (2, 1));
+    assert_eq!(history[1].style.palette, "황동");
     studio.enqueue_batch(&pid, b.clone()).unwrap();
     let revised = Batch {
         prompt: "new".into(),
@@ -589,7 +596,9 @@ fn migration_keeps_existing_jobs_and_enqueue_is_atomic_on_db_error() {
     drop(studio);
     let conn = rusqlite::Connection::open(&database).unwrap();
     conn.execute_batch(
-        "ALTER TABLE recipes DROP COLUMN reference_id;
+        "DROP TABLE lineage; DROP TABLE reference_origins; DROP TABLE rights_reviews;
+         DROP TABLE resolutions; DROP TABLE attempt_metrics; DROP TABLE reductions;
+         ALTER TABLE recipes DROP COLUMN reference_id;
          DROP TABLE reference_images; DROP TABLE trends; PRAGMA user_version=1;",
     )
     .unwrap();
@@ -798,7 +807,9 @@ fn v2_text_recipes_remain_idempotent_after_reference_migration() {
     drop(studio);
     let conn = rusqlite::Connection::open(database).unwrap();
     conn.execute_batch(
-        "ALTER TABLE recipes DROP COLUMN reference_id;
+        "DROP TABLE lineage; DROP TABLE reference_origins; DROP TABLE rights_reviews;
+         DROP TABLE resolutions; DROP TABLE attempt_metrics; DROP TABLE reductions;
+         ALTER TABLE recipes DROP COLUMN reference_id;
          DROP TABLE reference_images; PRAGMA user_version=2;",
     )
     .unwrap();
@@ -809,4 +820,451 @@ fn v2_text_recipes_remain_idempotent_after_reference_migration() {
     assert_eq!(jobs.len(), 1);
     assert_eq!(jobs[0].reference_id, None);
     import_reference(&studio, &pid);
+}
+
+#[test]
+fn cancellation_fences_saving_and_late_progress() {
+    let (root, studio, pid) = open();
+    studio.enqueue_batch(&pid, batch("real")).unwrap();
+    let j = claim(&studio, &pid);
+    let jid = &j.id;
+    studio.record_prompt(&pid, jid, "known", 8188).unwrap();
+    assert!(studio.submitted(&pid, jid, "changed", 8188).is_err());
+    studio.submitted(&pid, jid, "known", 8188).unwrap();
+    studio.running(&pid, jid).unwrap();
+    let start = studio.attempt_started(&pid, jid).unwrap();
+    studio.set_timing(&pid, jid, "load", 123).unwrap();
+    studio
+        .update_progress(&pid, jid, 1, "sampling", 2, 4)
+        .unwrap();
+    assert!(
+        studio
+            .update_progress(&pid, jid, 0, "sampling", 3, 4)
+            .is_err()
+    );
+    assert!(
+        studio
+            .update_progress(&pid, jid, 1, "sampling", 5, 4)
+            .is_err()
+    );
+    studio.cancel_job(&pid, jid).unwrap();
+    assert!(studio.cancel_requested(&pid, jid).unwrap());
+    assert!(studio.saving(&pid, jid).is_err());
+    drop(studio);
+    let studio = Studio::open(&root.path().join("게임 아트 작업실")).unwrap();
+    let (pending, prompt, port) = studio.recoverable(&pid).unwrap().unwrap();
+    assert_eq!((prompt.as_str(), port), ("known", 8188));
+    assert_eq!(pending.progress.unwrap().done, 2);
+    assert_eq!(pending.timings["load"], 123);
+    assert_eq!(studio.attempt_started(&pid, jid).unwrap(), start);
+    studio.resume(&pid, jid).unwrap();
+    assert!(studio.cancel_requested(&pid, jid).unwrap());
+    studio.cancelled(&pid, jid).unwrap();
+    assert!(
+        studio
+            .update_progress(&pid, jid, 1, "sampling", 4, 4)
+            .is_err()
+    );
+    let result = studio.job(&pid, jid).unwrap();
+    assert_eq!(result.state, "cancelled");
+    assert!(result.output.is_none());
+}
+
+#[test]
+fn user_can_only_reconcile_known_remote_or_abandon_without_resubmit() {
+    let (_root, studio, pid) = open();
+    studio.enqueue_batch(&pid, batch("real")).unwrap();
+    let jid = claim(&studio, &pid).id;
+    studio.record_prompt(&pid, &jid, "original", 8188).unwrap();
+    studio.fail(&pid, &jid, "SUBMIT_UNKNOWN", true).unwrap();
+    assert!(studio.recoverable(&pid).unwrap().is_none());
+    assert!(
+        studio
+            .resolve_job(&pid, &jid, "retry_check", "", "")
+            .is_err()
+    );
+    assert!(
+        studio
+            .resolve_job(&pid, &jid, "retry", "tester", "충돌")
+            .is_err()
+    );
+    studio
+        .resolve_job(&pid, &jid, "retry_check", "tester", "서버 재연결")
+        .unwrap();
+    let (job, remote, port) = studio.recoverable(&pid).unwrap().unwrap();
+    assert_eq!(job.attempt, 1);
+    assert_eq!(studio.remote(&pid, &jid).unwrap(), Some((remote, port)));
+    studio
+        .resolve_job(&pid, &jid, "abandon", "tester", "결과 제외")
+        .unwrap();
+    assert!(studio.recoverable(&pid).unwrap().is_none());
+    assert!(studio.claim_next(&pid, true).unwrap().is_none());
+    assert!(studio.retry_job(&pid, &jid).is_err());
+    assert_eq!(studio.job(&pid, &jid).unwrap().state, "cancelled");
+}
+
+#[test]
+fn oom_reduction_is_a_new_job_and_keeps_original_settings() {
+    let (_root, studio, pid) = open();
+    let mut original = batch("real");
+    original.locks.insert("hair".into(), "silver".into());
+    original.views = vec!["Front.".into()];
+    studio.enqueue_batch(&pid, original).unwrap();
+    let j = claim(&studio, &pid);
+    assert!(studio.reduced_job(&pid, &j.id, 768, 768).is_err());
+    studio.fail(&pid, &j.id, "GPU_OOM", false).unwrap();
+    assert!(studio.reduced_job(&pid, &j.id, 1024, 1024).is_err());
+    assert!(studio.reduced_job(&pid, &j.id, 513, 768).is_err());
+    let child = studio.reduced_job(&pid, &j.id, 768, 768).unwrap();
+    assert_eq!(child.reduced_from.as_deref(), Some(j.id.as_str()));
+    assert_ne!(child.id, j.id);
+    assert_eq!(child.prompt, j.prompt);
+    assert_eq!(child.seed, j.seed);
+    assert_eq!(child.width, 768);
+    assert_eq!(studio.job(&pid, &j.id).unwrap().width, 1024);
+}
+
+// Exercise durable recipe and review logic using an engine stub. The real engine
+// validates complete PNG data before publishing the original.
+fn finish(studio: &Studio, pid: &str, b: Batch) -> Job {
+    studio.enqueue_batch(pid, b).unwrap();
+    let j = claim(studio, pid);
+    studio
+        .submitted(pid, &j.id, &Uuid::new_v4().to_string(), 8188)
+        .unwrap();
+    studio.saving(pid, &j.id).unwrap();
+    let bytes = [STUB_PNG, j.id.as_bytes()].concat();
+    fs::write(studio.image_path(pid, &j.id).unwrap(), &bytes).unwrap();
+    studio
+        .succeed(
+            pid,
+            &j.id,
+            Output {
+                sha256: format!("{:x}", Sha256::digest(bytes)),
+                width: j.width,
+                height: j.height,
+                ..output()
+            },
+        )
+        .unwrap();
+    studio.job(pid, &j.id).unwrap()
+}
+
+fn promote(studio: &Studio, pid: &str, jid: &str) -> Reference {
+    studio.review_asset(pid, jid, approved()).unwrap();
+    studio.derive_reference(pid, jid).unwrap()
+}
+
+#[test]
+fn approved_parents_and_revision_feedback_are_immutable_across_reopen() {
+    let (root, studio, pid) = open();
+    let mut b = batch("real");
+    b.locks
+        .insert("orientation".into(), "lantern on left hip".into());
+    let first = finish(&studio, &pid, b);
+    assert!(studio.derive_reference(&pid, &first.id).is_err());
+    let reference = promote(&studio, &pid, &first.id);
+    assert_eq!(reference.parent_job_id.as_deref(), Some(first.id.as_str()));
+    assert_eq!(
+        studio.derive_reference(&pid, &first.id).unwrap().id,
+        reference.id
+    );
+    let mut plan = Batch {
+        reference_id: Some(reference.id.clone()),
+        ..batch("real")
+    };
+    plan.locks.insert("orientation".into(), "right".into());
+    assert!(studio.preview(&pid, &plan).is_err());
+    plan.locks.clear();
+    plan.parent_job_id = Some(Uuid::new_v4().to_string());
+    assert!(studio.enqueue_batch(&pid, plan.clone()).is_err());
+    plan.parent_job_id = None;
+    let derived = finish(&studio, &pid, plan);
+    assert_eq!(derived.locks, first.locks);
+    assert_eq!(derived.parent_job_id.as_deref(), Some(first.id.as_str()));
+    let revise = Batch {
+        revision_of: Some(derived.id.clone()),
+        views: vec!["Front.".into()],
+        ..batch("real")
+    };
+    assert!(studio.preview(&pid, &revise).is_err());
+    studio
+        .review_asset(
+            &pid,
+            &derived.id,
+            ReviewInput {
+                status: "revision".into(),
+                notes: "Include both feet.".into(),
+                ..approved()
+            },
+        )
+        .unwrap();
+    let preview = studio.preview(&pid, &revise).unwrap();
+    assert!(preview[0].prompt.contains("Include both feet."));
+    assert!(preview[0].prompt.contains("눈높이"));
+    assert!(preview[0].prompt.ends_with("Front."));
+    let next = finish(&studio, &pid, revise);
+    assert!(next.latest_review_status.is_none());
+    assert_eq!(next.prompt, preview[0].prompt);
+    assert_eq!(next.base_prompt, "  A keeper. ");
+    assert_eq!(next.reference_id.as_deref(), Some(reference.id.as_str()));
+    let new_reference = promote(&studio, &pid, &next.id);
+    assert_ne!(new_reference.id, reference.id);
+    drop(studio);
+    let studio = Studio::open(&root.path().join("게임 아트 작업실")).unwrap();
+    let previous = studio.job(&pid, &derived.id).unwrap();
+    assert_eq!(previous.parent_job_id.as_deref(), Some(first.id.as_str()));
+    assert_eq!(previous.latest_review_status.as_deref(), Some("revision"));
+    assert_eq!(
+        studio.job(&pid, &next.id).unwrap().revision_of,
+        Some(derived.id)
+    );
+}
+
+#[test]
+fn background_locks_prevent_scene_conflicts_and_wrong_kind() {
+    let (_root, studio, pid) = open();
+    let mut b = Batch {
+        kind: "background".into(),
+        ..batch("real")
+    };
+    b.locks.insert("camera".into(), "orthographic".into());
+    b.scene.insert("time".into(), "day".into());
+    b.scene.insert("playArea".into(), "lower quarter".into());
+    let day = finish(&studio, &pid, b);
+    let reference = promote(&studio, &pid, &day.id);
+    let mut plan = Batch {
+        reference_id: Some(reference.id),
+        ..batch("real")
+    };
+    assert!(studio.preview(&pid, &plan).is_err());
+    plan.kind = "background".into();
+    plan.scene.insert("camera".into(), "tilted".into());
+    assert!(studio.preview(&pid, &plan).is_err());
+    plan.scene.remove("camera");
+    plan.scene.insert("time".into(), "night".into());
+    let night = finish(&studio, &pid, plan);
+    assert_eq!(night.scene["time"], "night");
+    assert_eq!(night.scene["playArea"], "lower quarter");
+    assert!(night.prompt.contains("orthographic"));
+    assert!(night.prompt.contains("night"));
+}
+
+fn approval(key: &str) -> RightsInput {
+    RightsInput {
+        key: key.into(),
+        actor: "검토자".into(),
+        scope: "delivery".into(),
+        status: "approved".into(),
+        origin: "테스트 원본".into(),
+        evidence: "테스트 근거".into(),
+        expires_at: None,
+        attribution: "".into(),
+    }
+}
+
+#[test]
+fn rights_recompute_through_two_ancestors_and_block_revoked_sources() {
+    let (_root, studio, pid) = open();
+    let external = import_reference(&studio, &pid);
+    let tr = studio.add_trend(&pid, trend()).unwrap().remove(0);
+    let original = finish(
+        &studio,
+        &pid,
+        Batch {
+            reference_id: Some(external.id.clone()),
+            trend_ids: vec![tr.id],
+            ..batch("real")
+        },
+    );
+    let parent = promote(&studio, &pid, &original.id);
+    let child = finish(
+        &studio,
+        &pid,
+        Batch {
+            reference_id: Some(parent.id),
+            ..batch("real")
+        },
+    );
+    let child_ref = promote(&studio, &pid, &child.id);
+    let third = finish(
+        &studio,
+        &pid,
+        Batch {
+            reference_id: Some(child_ref.id.clone()),
+            ..batch("real")
+        },
+    );
+    studio.review_asset(&pid, &third.id, approved()).unwrap();
+    let rights = studio.rights(&pid, &third.id).unwrap();
+    assert_eq!(rights.sources.len(), 8);
+    assert_eq!(rights.blockers.len(), 8);
+    assert!(
+        studio
+            .record_rights(&pid, &third.id, approval("asset:foreign"))
+            .is_err()
+    );
+    for source in &rights.sources {
+        studio
+            .record_rights(&pid, &third.id, approval(&source.key))
+            .unwrap();
+    }
+    assert!(studio.rights(&pid, &third.id).unwrap().blockers.is_empty());
+    let key = format!("reference:{}", external.id);
+    for change in [
+        RightsInput {
+            expires_at: Some("2000-01-01".into()),
+            ..approval(&key)
+        },
+        RightsInput {
+            scope: "internal".into(),
+            ..approval(&key)
+        },
+        RightsInput {
+            status: "restricted".into(),
+            ..approval(&key)
+        },
+        RightsInput {
+            status: "revoked".into(),
+            ..approval(&key)
+        },
+    ] {
+        studio.record_rights(&pid, &original.id, change).unwrap();
+        assert_eq!(studio.rights(&pid, &third.id).unwrap().blockers.len(), 1);
+    }
+    assert!(studio.reference_path(&pid, &child_ref.id).is_err());
+    let restored = studio
+        .record_rights(&pid, &third.id, approval(&key))
+        .unwrap();
+    assert!(restored.blockers.is_empty());
+    let source = restored.sources.iter().find(|s| s.key == key).unwrap();
+    assert_eq!(source.history.len(), 6);
+    assert_eq!(source.history[1].input.status, "revoked");
+    studio
+        .review_asset(
+            &pid,
+            &original.id,
+            ReviewInput {
+                status: "rejected".into(),
+                notes: "검토 변경".into(),
+                ..approved()
+            },
+        )
+        .unwrap();
+    assert!(
+        studio
+            .rights(&pid, &third.id)
+            .unwrap()
+            .blockers
+            .iter()
+            .any(|s| s.contains("미채택"))
+    );
+}
+
+#[test]
+fn revocation_after_enqueue_and_after_reference_read_blocks_post_identity() {
+    let (_root, studio, pid) = open();
+    let external = import_reference(&studio, &pid);
+    let original = finish(
+        &studio,
+        &pid,
+        Batch {
+            reference_id: Some(external.id.clone()),
+            ..batch("real")
+        },
+    );
+    let parent = promote(&studio, &pid, &original.id);
+    let request = Batch {
+        reference_id: Some(parent.id.clone()),
+        ..batch("real")
+    };
+    studio.enqueue_batch(&pid, request.clone()).unwrap();
+    let j = claim(&studio, &pid);
+    assert!(studio.reference_path(&pid, &parent.id).is_ok());
+    let key = format!("reference:{}", external.id);
+    studio
+        .record_rights(
+            &pid,
+            &original.id,
+            RightsInput {
+                status: "revoked".into(),
+                ..approval(&key)
+            },
+        )
+        .unwrap();
+    assert!(studio.reference_path(&pid, &external.id).is_err());
+    assert!(studio.reference_path(&pid, &parent.id).is_err());
+    assert!(studio.preview(&pid, &request).is_err());
+    assert!(studio.record_prompt(&pid, &j.id, "remote", 8188).is_err());
+    assert!(studio.remote(&pid, &j.id).unwrap().is_none());
+    studio.fail(&pid, &j.id, "RIGHTS_BLOCKED", false).unwrap();
+    assert!(studio.retry_job(&pid, &j.id).is_err());
+    studio
+        .record_rights(&pid, &original.id, approval(&key))
+        .unwrap();
+    studio.retry_job(&pid, &j.id).unwrap();
+    assert_eq!(claim(&studio, &pid).attempt, 2);
+    studio.record_prompt(&pid, &j.id, "remote", 8188).unwrap();
+}
+
+#[test]
+fn duplicate_pngs_cannot_bypass_revocation_by_renaming_or_earlier_reimport() {
+    let (_root, studio, pid) = open();
+    let original = import_reference(&studio, &pid);
+    let duplicate = import_reference(&studio, &pid);
+    let source = finish(
+        &studio,
+        &pid,
+        Batch {
+            reference_id: Some(original.id.clone()),
+            ..batch("real")
+        },
+    );
+    let reused = finish(
+        &studio,
+        &pid,
+        Batch {
+            reference_id: Some(duplicate.id.clone()),
+            ..batch("real")
+        },
+    );
+    let promoted = promote(&studio, &pid, &reused.id);
+    let key = format!("reference:{}", original.id);
+    studio
+        .record_rights(
+            &pid,
+            &source.id,
+            RightsInput {
+                status: "revoked".into(),
+                ..approval(&key)
+            },
+        )
+        .unwrap();
+    let before = studio.references(&pid).unwrap().len();
+    let result = studio.register_reference(
+        &pid,
+        "renamed.png",
+        1024,
+        768,
+        &original.sha256,
+        true,
+        STUB_PNG,
+    );
+    assert!(result.unwrap_err().to_string().contains("RIGHTS_BLOCKED"));
+    assert_eq!(studio.references(&pid).unwrap().len(), before);
+    assert!(studio.reference_path(&pid, &duplicate.id).is_err());
+    assert!(studio.reference_path(&pid, &promoted.id).is_err());
+    assert!(
+        studio
+            .rights(&pid, &reused.id)
+            .unwrap()
+            .blockers
+            .iter()
+            .any(|m| m.contains("철회"))
+    );
+    studio
+        .record_rights(&pid, &source.id, approval(&key))
+        .unwrap();
+    assert!(studio.reference_path(&pid, &duplicate.id).is_ok());
+    assert!(studio.reference_path(&pid, &promoted.id).is_ok());
 }

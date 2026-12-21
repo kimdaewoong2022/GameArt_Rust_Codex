@@ -69,7 +69,8 @@ function PlanningDialog({ projectId, draft, previousVersion, apply }: PlannerPro
   const [filter, setFilter] = useState<"recent" | "all">("recent");
   const [models, setModels] = useState<string[]>([]);
   const [brief, setBrief] = useState<Brief>({
-    modelId: "", brief: "", locked: "", changes: "", trendIds: draft.trendIds ?? [],
+    modelId: "", brief: "", locked: Object.entries(draft.locks ?? {}).map(([key, value]) => key + "=" + value).join("\n"),
+    changes: "", trendIds: draft.trendIds ?? [],
   });
   const [plan, setPlan] = useState<Plan>();
   const [error, setError] = useState("");
@@ -159,9 +160,9 @@ function PlanningDialog({ projectId, draft, previousVersion, apply }: PlannerPro
           <label>장면 설명<textarea value={brief.brief} maxLength={4000} placeholder="예) 비를 피하는 등대지기의 전신"
             onChange={e => edit({ brief: e.target.value })} /></label>
           <div className="form-grid">
-            <label>고정할 요소<input value={brief.locked} maxLength={4000} placeholder="예) 외투=초록색"
+            <label>고정할 요소<textarea value={brief.locked} maxLength={4000} placeholder="예) 외투=초록색"
               onChange={e => edit({ locked: e.target.value })} /></label>
-            <label>바꿀 요소<input value={brief.changes} maxLength={4000} placeholder="예) 표정=놀람"
+            <label>바꿀 요소<textarea value={brief.changes} maxLength={4000} placeholder="예) 표정=놀람"
               onChange={e => edit({ changes: e.target.value })} /></label>
           </div>
           <button className="outline" disabled={!brief.modelId || !brief.brief.trim()} onClick={() => void act(async () => {

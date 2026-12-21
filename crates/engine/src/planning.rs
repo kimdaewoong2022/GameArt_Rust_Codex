@@ -75,9 +75,22 @@ fn generate(
         json!({"role":"system","content":SYSTEM}),
         json!({"role":"user","content":input.to_string()}),
     ];
+    let mut schema = json!({
+        "type":"object","additionalProperties":false,
+        "properties":{"summary_ko":{"type":"string"},"prompt_en":{"type":"string"},
+          "trend_ids":{"type":"array","items":{"type":"string"}},
+          "conflicts":{"type":"array","items":{"type":"string"}}},
+        "required":["summary_ko","prompt_en","trend_ids","conflicts"]
+    });
+    if !brief.trend_ids.is_empty() {
+        schema["properties"]["trend_ids"]["items"]["enum"] = json!(brief.trend_ids);
+    } else {
+        schema["properties"]["trend_ids"]["maxItems"] = json!(0);
+    }
     for _ in 0..2 {
         let response = complete(
-            &json!({"model":brief.model_id,"messages":messages,"temperature":0.2,"max_tokens":2200}),
+            &json!({"model":brief.model_id,"messages":messages,"temperature":0.0,"max_tokens":1200,
+                "response_format":{"type":"json_schema","json_schema":{"name":"game_art_plan","strict":true,"schema":schema}}}),
         )?;
         if let Ok(mut plan) = parse(&response, &brief.trend_ids) {
             plan.conflicts
@@ -97,11 +110,11 @@ impl Engine {
             .context("LM Studio 응답 오류")?
             .iter()
             .filter_map(|item| item["id"].as_str())
-            .filter(|id| !id.trim().is_empty())
+            .filter(|id| !id.trim().is_empty() && !id.to_lowercase().contains("embedding"))
             .map(String::from)
             .collect())
     }
-    pub fn plan_prompt(&self, pid: &str, input: Brief) -> Result<Plan> {
+    pub fn plan_prompt(&self, pid: &str, mut input: Brief) -> Result<Plan> {
         ensure!(
             !input.brief.trim().is_empty()
                 && input.trend_ids.len() <= 10
@@ -113,12 +126,18 @@ impl Engine {
         let project = self.studio.snapshot(pid)?.project;
         let available = self.studio.list_trends(pid)?;
         let mut selected = Vec::new();
-        for id in &input.trend_ids {
+        // Never require the language model to transcribe opaque database IDs.
+        let mut aliases = HashMap::new();
+        for (i, id) in input.trend_ids.iter_mut().enumerate() {
             let trend = available
                 .iter()
-                .find(|t| &t.id == id)
+                .find(|t| t.id == *id)
                 .context("프로젝트의 자료를 다시 선택하세요.")?;
-            selected.push(json!({"id":trend.id,"summary":trend.input.summary,"features":trend.input.features}));
+            *id = format!("T{}", i + 1);
+            aliases.insert(id.clone(), trend.id.clone());
+            selected.push(
+                json!({"id":id,"summary":trend.input.summary,"features":trend.input.features}),
+            );
         }
         let context = json!({"style":project.style,"brief":input.brief,"locked":input.locked,"changes":input.changes,"observations":selected});
         let _gpu = self
@@ -130,7 +149,11 @@ impl Engine {
             "사용할 수 없는 LM Studio 모델입니다."
         );
         let client = Local::new(port)?;
-        generate(|p| client.complete(p), context, &input)
+        let mut plan = generate(|p| client.complete(p), context, &input)?;
+        for alias in &mut plan.trend_ids {
+            *alias = aliases.remove(alias).context("자료 ID 검증 실패")?;
+        }
+        Ok(plan)
     }
 }
 #[cfg(test)]

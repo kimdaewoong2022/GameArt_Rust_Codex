@@ -87,7 +87,8 @@ fn edit_uploads_only_the_verified_png_and_recovers_the_matching_output() {
     let job = db.claim_next(&pid, true).unwrap().unwrap();
     let (_, png) = reference::checked(db, &pid, &source.id).unwrap();
     let listener = TcpListener::bind(("127.0.0.1", 0)).unwrap();
-    let client = Local::new(listener.local_addr().unwrap().port()).unwrap();
+    let port = listener.local_addr().unwrap().port();
+    let client = Local::new(port).unwrap();
     let filename = format!("{}_{}_00001_.png", job.id, job.attempt);
     let expected = filename.clone();
     let uploaded = png.clone();
@@ -128,10 +129,16 @@ fn edit_uploads_only_the_verified_png_and_recovers_the_matching_output() {
         );
     });
     let mut unknown = false;
-    let prompt = client.submit(&job, Some(png), &mut unknown).unwrap();
+    let run = Run::new(db, &pid, &job, port, false);
+    let prompt = client
+        .submit(&run, Some(png), &mut unknown)
+        .unwrap()
+        .unwrap();
+    db.submitted(&pid, &job.id, &prompt, port).unwrap();
     assert_eq!(
         client
-            .monitor(&job, &prompt, &mut unknown, || Ok(()))
+            .monitor(&run, &prompt, &mut unknown, None)
+            .unwrap()
             .unwrap(),
         expected
     );
@@ -141,10 +148,11 @@ fn edit_uploads_only_the_verified_png_and_recovers_the_matching_output() {
 #[test]
 fn upload_mismatch_never_falls_back_to_text_or_submits_a_prompt() {
     let folder = tempfile::tempdir().unwrap();
-    let (_, _, mut job) = attempt(folder.path());
+    let (engine, pid, mut job) = attempt(folder.path());
     job.reference_id = Some(Uuid::new_v4().to_string());
     let listener = TcpListener::bind(("127.0.0.1", 0)).unwrap();
-    let client = Local::new(listener.local_addr().unwrap().port()).unwrap();
+    let port = listener.local_addr().unwrap().port();
+    let client = Local::new(port).unwrap();
     let server = thread::spawn(move || {
         let socket = listener.accept().unwrap().0;
         assert!(raw_request(&socket).0.starts_with("POST /upload/image "));
@@ -154,8 +162,9 @@ fn upload_mismatch_never_falls_back_to_text_or_submits_a_prompt() {
         );
     });
     let mut unknown = false;
-    assert!(client.submit(&job, None, &mut unknown).is_err());
-    assert!(client.submit(&job, Some(vec![1]), &mut unknown).is_err());
+    let run = Run::new(&engine.studio, &pid, &job, port, false);
+    assert!(client.submit(&run, None, &mut unknown).is_err());
+    assert!(client.submit(&run, Some(vec![1]), &mut unknown).is_err());
     assert!(!unknown);
     server.join().unwrap();
 }

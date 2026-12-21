@@ -32,6 +32,14 @@ pub(crate) fn output(job: &Job) -> &'static str {
     workflow(job).output
 }
 
+pub(crate) fn node_for(job: &Job, class: &str) -> Option<String> {
+    let manifest: Value = serde_json::from_str(workflow(job).manifest).ok()?;
+    manifest["nodes"]
+        .as_object()?
+        .iter()
+        .find_map(|(id, kind)| (kind == class).then(|| id.clone()))
+}
+
 pub fn graph_hash() -> String {
     hash(TEXT.api.as_bytes())
 }

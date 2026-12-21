@@ -68,3 +68,32 @@ $stats.devices
 | 서버 | PowerShell 7에서 실행 후 127.0.0.1:8188에만 바인딩됐다. `GET /system_stats`로 ComfyUI 0.49.0, 프런트엔드 1.61.21, 템플릿 0.11.135를 확인했다. |
 | GPU | CUDA 장치 0, NVIDIA GeForce RTX 5070 Ti. PyTorch가 보고한 VRAM은 17,066,360,832바이트다. |
 | 노드 | `GET /object_info`에서 [text_v1](../workflows/text_v1.manifest.json)의 16개 노드가 쓰는 15개 클래스와 세 가중치의 선택 가능 여부를 확인했다. 그래프와 manifest의 SHA-256이 일치했다. |
+
+## 한국어 기획 모델 · 선택 사항
+
+이미지 생성은 위의 FLUX 본체와 인코더, VAE를 쓴다. 한국어 기획을 영문으로 정리하는 기능은 별도 LM Studio 서버를 사용한다. 이 PC에서는 [Qwen3-4B-Instruct-2507 Q4_K_M 배포본](https://huggingface.co/lmstudio-community/Qwen3-4B-Instruct-2507-GGUF/tree/4edb920b6f14e3b9284d4502a6485103d72cde05)을 설치했다. 실제 파일은 2,497,280,448바이트다. 이미지 인코더 파일과 혼동하지 않는다.
+
+다른 PC에서는 LM Studio와 `lms` CLI를 준비하고, 다음 명령으로 한 번만 내려받아 등록한다. 이미 등록된 이 PC에서는 바로 다음 블록의 서버와 모델 명령을 사용한다.
+
+~~~powershell
+$file = "$PWD\.runtime\Qwen3-4B-Instruct-2507-Q4_K_M.gguf"
+$url = "https://huggingface.co/lmstudio-community/Qwen3-4B-Instruct-2507-GGUF/resolve/4edb920b6f14e3b9284d4502a6485103d72cde05/Qwen3-4B-Instruct-2507-Q4_K_M.gguf"
+if (!(Test-Path -LiteralPath $file)) {
+    curl.exe --proto '=https' --proto-redir '=https' -fLsS --retry 2 $url -o "$file.part"
+    if ($LASTEXITCODE) { throw "기획 모델 다운로드 실패" }
+    if ((Get-FileHash -LiteralPath "$file.part").Hash -ne "8cdb57cbb880d313736a9bc4e3d3d2485f145b5e19cf33783746e753e82641fc") { throw "다운로드 해시 불일치" }
+    Move-Item -LiteralPath "$file.part" -Destination $file
+}
+if ((Get-FileHash -LiteralPath $file).Hash -ne "8cdb57cbb880d313736a9bc4e3d3d2485f145b5e19cf33783746e753e82641fc") { throw "기획 모델 해시 불일치" }
+lms import $file --hard-link --user-repo lmstudio-community/Qwen3-4B-Instruct-2507-GGUF --yes
+~~~
+
+기획 모델에는 CPU를 사용해 이미지 생성용 GPU 공간을 확보했다. 서버가 이미 켜져 있으면 첫 명령을 생략한다. 한 시간 동안 사용하지 않아 모델이 내려가면 다시 로드한다.
+
+~~~powershell
+lms server start --bind 127.0.0.1 --port 1234
+lms load qwen3-4b-instruct-2507 --gpu off -c 4096 --parallel 1 --identifier gameart-planner --ttl 3600 --yes
+cargo run --release --locked -p gameart-engine --example plan -- gameart-planner
+~~~
+
+기획 화면에서 `gameart-planner`를 선택하고 잠금 조건, 변경 요청, 선택한 자료와 출력 문구를 대조한다. 시험에서는 은발 유지와 붉은 머리 변경 사이의 충돌을 표시했고 종이 질감과 미소를 반영했다. 이끼색이 녹갈색으로 번역된 사례가 있어 실제 제출 전 영문 색상과 장비 위치를 확인한다. 모델을 쓰지 않아도 수동 편집으로 진행할 수 있다.

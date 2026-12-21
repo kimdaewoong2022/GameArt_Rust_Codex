@@ -1,4 +1,4 @@
-use std::collections::HashSet;
+use std::collections::{BTreeMap, HashSet};
 
 use serde::{Deserialize, Serialize};
 
@@ -68,6 +68,8 @@ pub struct Reference {
     pub sha256: String,
     pub rights_confirmed: bool,
     pub created_at: u64,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub parent_job_id: Option<String>,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -87,6 +89,14 @@ pub struct Batch {
     pub trend_ids: Vec<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub reference_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub parent_job_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub revision_of: Option<String>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub locks: BTreeMap<String, String>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub scene: BTreeMap<String, String>,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -101,6 +111,13 @@ pub struct Combo {
 
 /// Enumerate before filtering. The ordinal is stable across selection changes.
 pub fn preview_batch(batch: &Batch) -> Result<Vec<Combo>> {
+    preview_with_feedback(batch, None)
+}
+
+pub(super) fn preview_with_feedback(
+    batch: &Batch,
+    feedback: Option<&ReviewInput>,
+) -> Result<Vec<Combo>> {
     check_id(&batch.batch_id)?;
     if let Some(id) = &batch.reference_id {
         check_id(id)?;
@@ -147,7 +164,7 @@ pub fn preview_batch(batch: &Batch) -> Result<Vec<Combo>> {
             return Err(Error::Invalid("제외한 조합의 번호를 확인하세요."));
         }
     }
-    let base = batch.prompt.trim();
+    let base = crate::lineage::prompt(batch, feedback)?;
     let mut result = Vec::with_capacity(count);
     let mut views = HashSet::new();
     for view in batch.views.iter().map(|s| s.trim()) {
@@ -157,7 +174,7 @@ pub fn preview_batch(batch: &Batch) -> Result<Vec<Combo>> {
             ));
         }
         let prompt = if view.is_empty() {
-            base.to_owned()
+            base.clone()
         } else {
             format!("{base} {view}")
         };
@@ -211,6 +228,14 @@ impl Output {
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
+pub struct Progress {
+    pub stage: String,
+    pub done: u32,
+    pub total: u32,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub struct Job {
     pub id: String,
     pub batch_id: String,
@@ -229,9 +254,29 @@ pub struct Job {
     pub created_at: u64,
     pub output: Option<Output>,
     #[serde(default)]
+    pub cancel_requested: bool,
+    #[serde(default)]
+    pub progress: Option<Progress>,
+    #[serde(default)]
+    pub timings: std::collections::BTreeMap<String, u64>,
+    #[serde(default)]
+    pub reduced_from: Option<String>,
+    #[serde(default)]
+    pub latest_review_status: Option<String>,
+    #[serde(default)]
     pub trend_ids: Vec<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub reference_id: Option<String>,
+    #[serde(default)]
+    pub base_prompt: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub parent_job_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub revision_of: Option<String>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub locks: BTreeMap<String, String>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub scene: BTreeMap<String, String>,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]

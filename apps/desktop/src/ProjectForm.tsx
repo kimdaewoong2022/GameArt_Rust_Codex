@@ -1,6 +1,7 @@
 import { useState } from "react";
-import { ArrowRight, Layers3, Plus, Save, Settings2 } from "lucide-react";
-import type { Project, ProjectInput, Style } from "./api";
+import { ArrowRight, History, Layers3, Plus, Save, Settings2, X } from "lucide-react";
+import * as Dialog from "@radix-ui/react-dialog";
+import { api, type Project, type ProjectInput, type Style } from "./api";
 
 export function Brand() {
   return <div className="brand"><span><Layers3 size={21} strokeWidth={2.35} /></span>GameArt <b>Studio</b></div>;
@@ -13,6 +14,40 @@ const fields: [keyof Style, string, string][] = [
   ["lighting", "광원", "예) soft rim light"],
   ["exclusions", "제외 요소", "예) text, logos, watermarks"],
 ];
+
+export function StyleHistory({ projectId, version, copy }: {
+  projectId: string; version: number; copy?: (project: Project) => void;
+}) {
+  const [history, setHistory] = useState<Project[]>([]);
+  const [selected, setSelected] = useState(version);
+  const [error, setError] = useState("");
+  const item = history.find(entry => entry.version === selected);
+  return <Dialog.Root onOpenChange={open => {
+    if (!open) return;
+    setSelected(version); setError(""); setHistory([]);
+    api.history(projectId).then(setHistory).catch(e => setError(String(e)));
+  }}>
+    <Dialog.Trigger asChild><button type="button" className="text-link"><History />스타일 이력</button></Dialog.Trigger>
+    <Dialog.Portal>
+      <Dialog.Overlay className="scrim" />
+      <Dialog.Content className="panel stack action-dialog" aria-describedby={undefined}>
+        <header className="row">
+          <Dialog.Title>스타일 이력</Dialog.Title>
+          <Dialog.Close className="icon" aria-label="닫기"><X /></Dialog.Close>
+        </header>
+        {error ? <p className="danger">{error}</p> : !history.length ? <p>이력을 불러오는 중입니다.</p> :
+          <label>조회 버전<select value={selected} onChange={e => setSelected(Number(e.target.value))}>
+            {history.map((p, i) => <option key={p.version} value={p.version}>v{p.version} · {p.name}{i === 0 ? " (최신)" : ""}</option>)}
+          </select></label>}
+        {item && <>
+          <p>{[item.genre, item.aspect].filter(Boolean).join(" · ")}</p>
+          <dl>{fields.map(([key, name]) => <div key={key}><dt>{name}</dt><dd>{item.style[key] || "미입력"}</dd></div>)}</dl>
+          {copy && <Dialog.Close asChild><button className="primary" onClick={() => copy(item)}>스타일 v{selected}을 편집창에 복사</button></Dialog.Close>}
+        </>}
+      </Dialog.Content>
+    </Dialog.Portal>
+  </Dialog.Root>;
+}
 
 export function ProjectForm({ project, busy, onSave, onCancel }: {
   project?: Project;
@@ -30,6 +65,8 @@ export function ProjectForm({ project, busy, onSave, onCancel }: {
     <header className="flex">
       <h2>{project ? "프로젝트 설정" : "새 프로젝트"}</h2>
       {project && <span className="tag accent">스타일 v{project.version}</span>}
+      {project && <StyleHistory projectId={project.id} version={project.version}
+        copy={item => set({ ...data, style: { ...item.style } })} />}
     </header>
     <div className="form-grid">
       <label className="span">프로젝트 이름 <input required autoFocus={!project} value={data.name}
@@ -59,8 +96,8 @@ export function ProjectForm({ project, busy, onSave, onCancel }: {
   </form>;
 }
 
-export function Welcome({ settings, onSave, busy }: {
-  settings: () => void; onSave: (input: ProjectInput) => void; busy: boolean;
+export function Welcome({ settings, backups, onSave, busy }: {
+  settings: () => void; backups: () => void; onSave: (input: ProjectInput) => void; busy: boolean;
 }) {
   return <main className="welcome">
     <div className="welcome-box">
@@ -71,7 +108,10 @@ export function Welcome({ settings, onSave, busy }: {
           <h1>게임의 첫 장면을<br />그려 보세요.</h1>
           <p>캐릭터와 배경의 스타일을 정하고<br />한 번에 여러 시안을 만들 수 있어요.</p>
         </div>
-        <button className="cover-link" onClick={settings}><Settings2 />환경 점검<ArrowRight /></button>
+        <div className="flex welcome-links">
+          <button className="cover-link" onClick={settings}><Settings2 />환경 점검</button>
+          <button className="cover-link" onClick={backups}>백업 복원<ArrowRight /></button>
+        </div>
       </section>
       <ProjectForm busy={busy} onSave={onSave} />
     </div>

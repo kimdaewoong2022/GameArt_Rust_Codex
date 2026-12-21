@@ -53,8 +53,11 @@ fn main() -> Result<()> {
             "출력 검증 실패"
         );
         println!(
-            "run={n} start_ms={before} elapsed_ms={} seed={} hash={}",
-            out.elapsed_ms, job.seed, out.sha256
+            "run={n} start_ms={before} elapsed_ms={} seed={} hash={} timings_ms={}",
+            out.elapsed_ms,
+            job.seed,
+            out.sha256,
+            serde_json::to_string(&job.timings)?
         );
     }
     Ok(())

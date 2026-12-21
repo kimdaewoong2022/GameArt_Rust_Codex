@@ -1,9 +1,9 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
-use gameart_engine::{Brief, Diagnosis, Engine, Plan, Proof, Settings};
+use gameart_engine::{Brief, Delivery, Diagnosis, Engine, Plan, Proof, Settings};
 use gameart_studio::{
-    Batch, Combo, Project, ProjectInput, Reference, Review, ReviewInput, Snapshot, Trend,
-    TrendInput,
+    Backup, Batch, Combo, Project, ProjectInput, Reference, Review, ReviewInput, Rights,
+    RightsInput, Snapshot, Trend, TrendInput,
 };
 use std::{sync::Arc, thread, time::Duration};
 use tauri::{Manager, State};
@@ -206,53 +206,174 @@ async fn plan_prompt(
     .await
 }
 
-fn main() {
-    tauri::Builder::default()
-        .setup(|app| {
-            let engine = Arc::new(Engine::open(&app.path().app_local_data_dir()?)?);
-            app.manage(engine.clone());
-            thread::Builder::new()
-                .name("gameart-queue".into())
-                .spawn(move || {
-                    loop {
-                        let mut busy = false;
-                        if let Ok(projects) = engine.studio.projects() {
-                            for project in projects {
-                                // Failures are visible in the persisted job state. Never log prompts or asset paths.
-                                busy |= engine.tick(&project.id).unwrap_or(false);
-                            }
-                        }
-                        if !busy {
-                            thread::sleep(Duration::from_millis(750));
-                        }
+#[tauri::command]
+async fn style_history(state: App<'_>, project_id: String) -> Reply<Vec<Project>> {
+    blocking(state, move |e| Ok(e.studio.style_history(&project_id)?)).await
+}
+#[tauri::command]
+async fn derive_reference(state: App<'_>, project_id: String, job_id: String) -> Reply<Reference> {
+    blocking(state, move |e| {
+        Ok(e.studio.derive_reference(&project_id, &job_id)?)
+    })
+    .await
+}
+#[tauri::command]
+async fn resolve_job(
+    state: App<'_>,
+    project_id: String,
+    job_id: String,
+    action: String,
+    actor: String,
+    reason: String,
+) -> Reply<Snapshot> {
+    blocking(state, move |e| {
+        e.studio
+            .resolve_job(&project_id, &job_id, &action, &actor, &reason)?;
+        Ok(e.studio.snapshot(&project_id)?)
+    })
+    .await
+}
+#[tauri::command]
+async fn reduced_job(
+    state: App<'_>,
+    project_id: String,
+    job_id: String,
+    width: u32,
+    height: u32,
+) -> Reply<Snapshot> {
+    blocking(state, move |e| {
+        e.reduced_job(&project_id, &job_id, width, height)?;
+        Ok(e.studio.snapshot(&project_id)?)
+    })
+    .await
+}
+#[tauri::command]
+async fn rights(state: App<'_>, project_id: String, job_id: String) -> Reply<Rights> {
+    blocking(state, move |e| Ok(e.studio.rights(&project_id, &job_id)?)).await
+}
+#[tauri::command]
+async fn record_rights(
+    state: App<'_>,
+    project_id: String,
+    job_id: String,
+    input: RightsInput,
+) -> Reply<Rights> {
+    blocking(state, move |e| {
+        Ok(e.studio.record_rights(&project_id, &job_id, input)?)
+    })
+    .await
+}
+#[tauri::command]
+async fn mask_rights(state: App<'_>, project_id: String, digest: String) -> Reply<Rights> {
+    blocking(state, move |e| {
+        Ok(e.studio.mask_rights(&project_id, &digest)?)
+    })
+    .await
+}
+#[tauri::command]
+async fn record_mask_rights(
+    state: App<'_>,
+    project_id: String,
+    input: RightsInput,
+) -> Reply<Rights> {
+    blocking(state, move |e| {
+        Ok(e.studio.record_mask_rights(&project_id, input)?)
+    })
+    .await
+}
+#[tauri::command]
+async fn deliver(state: App<'_>, project_id: String, request: Delivery) -> Reply<String> {
+    blocking(state, move |e| {
+        Ok(gameart_engine::deliver(&e.studio, &project_id, request)?
+            .display()
+            .to_string())
+    })
+    .await
+}
+#[tauri::command]
+async fn backup_project(state: App<'_>, project_id: String) -> Reply<Backup> {
+    blocking(state, move |e| Ok(e.studio.backup_project(&project_id)?)).await
+}
+#[tauri::command]
+async fn backups(state: App<'_>) -> Reply<Vec<Backup>> {
+    blocking(state, move |e| Ok(e.studio.backups()?)).await
+}
+#[tauri::command]
+async fn restore_project(state: App<'_>, backup_id: String) -> Reply<Project> {
+    blocking(state, move |e| Ok(e.studio.restore_project(&backup_id)?)).await
+}
+
+#[cfg(all(test, windows, feature = "custom-protocol"))]
+mod native_test;
+
+fn start_engine(app: &tauri::App, path: &std::path::Path) -> anyhow::Result<()> {
+    let engine = Arc::new(Engine::open(path)?);
+    let worker = Arc::downgrade(&engine);
+    app.manage(engine);
+    thread::Builder::new()
+        .name("gameart-queue".into())
+        .spawn(move || {
+            while let Some(engine) = worker.upgrade() {
+                let mut busy = false;
+                if let Ok(projects) = engine.studio.projects() {
+                    for project in projects {
+                        // Failures are visible in the persisted job state. Never log prompts or asset paths.
+                        busy |= engine.tick(&project.id).unwrap_or(false);
                     }
-                })?;
+                }
+                if !busy {
+                    thread::sleep(Duration::from_millis(750));
+                }
+            }
+        })?;
+    Ok(())
+}
+
+fn desktop() -> tauri::Builder<tauri::Wry> {
+    tauri::Builder::default().invoke_handler(tauri::generate_handler![
+        settings,
+        diagnose,
+        projects,
+        create_project,
+        save_project,
+        snapshot,
+        preview_batch,
+        references,
+        import_reference,
+        reference_image,
+        enqueue_batch,
+        pause_queue,
+        cancel_job,
+        retry_job,
+        image_data,
+        reviews,
+        review_asset,
+        export_png,
+        list_trends,
+        add_trend,
+        lm_models,
+        plan_prompt,
+        style_history,
+        derive_reference,
+        resolve_job,
+        reduced_job,
+        rights,
+        record_rights,
+        mask_rights,
+        record_mask_rights,
+        deliver,
+        backup_project,
+        backups,
+        restore_project
+    ])
+}
+
+fn main() {
+    desktop()
+        .setup(|app| {
+            start_engine(app, &app.path().app_local_data_dir()?)?;
             Ok(())
         })
-        .invoke_handler(tauri::generate_handler![
-            settings,
-            diagnose,
-            projects,
-            create_project,
-            save_project,
-            snapshot,
-            preview_batch,
-            references,
-            import_reference,
-            reference_image,
-            enqueue_batch,
-            pause_queue,
-            cancel_job,
-            retry_job,
-            image_data,
-            reviews,
-            review_asset,
-            export_png,
-            list_trends,
-            add_trend,
-            lm_models,
-            plan_prompt
-        ])
         .run(tauri::generate_context!())
         .expect("GameArt Studio 시작 실패. 실행 중인 창 및 데이터 폴더를 확인하세요.");
 }

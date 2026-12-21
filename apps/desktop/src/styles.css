@@ -152,6 +152,7 @@ summary:hover { color: white; }
   color: #e0eef3; border: 1px solid #ffffff45; background: #0f1c26aa; margin-top: auto;
 }
 .cover-link svg:last-child { margin-left: 15px; width: 15px; }
+.welcome-links { margin-top: auto; }
 .project-edit { max-width: 740px; }
 .project-form { padding: 34px 40px 38px; }
 .project-form h2 { font-size: 23px; }
@@ -178,8 +179,8 @@ summary:hover { color: white; }
 .sidebar nav button { padding: 11px; color: #b1b2c1; gap: 11px; justify-content: flex-start; font-size: 15px; }
 .sidebar nav button[aria-current] { background: #352f49; color: #c6baff; }
 .sidebar nav button b { margin-left: auto; font-size: 12px; }
-.sidebar nav button:nth-child(4) { position: relative; margin-top: 32px; }
-.sidebar nav button:nth-child(4)::before {
+.sidebar nav button:nth-child(5) { position: relative; margin-top: 32px; }
+.sidebar nav button:nth-child(5)::before {
   content: ""; position: absolute; left: 0; right: 0; top: -19px; height: 1px; background: var(--line);
 }
 .engine {

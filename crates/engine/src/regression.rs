@@ -142,14 +142,17 @@ fn request(socket: &TcpStream) -> (String, Value) {
     (route, serde_json::from_slice(&buf).unwrap_or_default())
 }
 
+mod delivery;
+mod monitoring;
 mod references;
 
 #[test]
 fn lost_submit_response_only_uses_get_for_recovery() {
     let folder = tempfile::tempdir().unwrap();
-    let (_engine, _pid, job) = attempt(folder.path());
+    let (engine, pid, job) = attempt(folder.path());
     let listener = TcpListener::bind(("127.0.0.1", 0)).unwrap();
-    let client = Local::new(listener.local_addr().unwrap().port()).unwrap();
+    let port = listener.local_addr().unwrap().port();
+    let client = Local::new(port).unwrap();
     let server = thread::spawn(move || {
         let (stream, _) = listener.accept().unwrap();
         let (route, body) = request(&stream);
@@ -175,7 +178,12 @@ fn lost_submit_response_only_uses_get_for_recovery() {
         id.to_owned()
     });
     let mut unknown = false;
-    let found = client.submit(&job, None, &mut unknown).unwrap();
+    let run = Run::new(&engine.studio, &pid, &job, port, false);
+    let found = client.submit(&run, None, &mut unknown).unwrap().unwrap();
+    assert_eq!(
+        engine.studio.remote(&pid, &job.id).unwrap(),
+        Some((found.clone(), port))
+    );
     assert_eq!(found, server.join().unwrap());
 }
 

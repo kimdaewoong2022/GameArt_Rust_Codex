@@ -1,4 +1,17 @@
 /* Local diagnostics */
+.action-dialog {
+  position: fixed; top: 50%; left: 50%; transform: translate(-50%, -50%); z-index: 15;
+  width: min(530px, 94vw); max-height: 92vh; overflow: auto; padding: var(--space); box-shadow: 0 17px 100px #0006;
+}
+.action-dialog dd { white-space: pre-wrap; font-family: inherit; font-size: 14px; }
+.direction { margin-top: 15px; padding: 11px 14px; border-radius: 9px; background: #23252e; }
+.direction summary { color: #dfdfea; font-size: 14px; font-weight: 570; }
+.direction summary small { float: right; }
+.direction p { margin-block: 6px; }
+.direction .form-grid { margin: 13px 0; }
+.direction label { flex-direction: row; font-size: 13px; margin-bottom: 4px; }
+.direction .flex { gap: 4px; }
+.direction input:read-only { color: var(--sub); }
 .outline + .diagnostic { margin-top: 24px; }
 .diagnostic { grid-template-columns: 1fr 1.55fr; }
 .diagnostic h2 { margin-bottom: 15px; }
@@ -22,6 +35,10 @@
 .job-row .actions { display: flex; justify-content: flex-end; align-items: center; gap: 6px; }
 .job-row .actions button { padding: 7px 10px; }
 .job > p, .job-details { margin-top: 9px; }
+.job-progress { font-size: 13px; margin-top: 10px; }
+.job-progress progress { flex: 1; accent-color: var(--accent); }
+.reconcile { margin-top: 12px; padding: 16px; border-radius: 12px; background: #13141a; }
+.job-row .actions button { flex-shrink: 0; }
 .gallery { display: grid; grid-template-columns: repeat(auto-fill, minmax(275px, 1fr)); gap: 20px; }
 .tile { flex-direction: column; text-align: left; align-items: stretch; gap: 0; padding: 0; overflow: hidden; }
 .tile-image { display: grid; grid-template-rows: minmax(0, 1fr); place-items: center; aspect-ratio: 1; overflow: hidden; background: #0e0f13; }
@@ -50,4 +67,8 @@
 .viewer aside .segmented button { padding: 7px 0; }
 .review, dl div { border-top: 1px solid var(--line); padding: 12px 0; }
 .review p, dd { margin-top: 6px; }
+.blockers { background: #3a2d20; padding: 13px; border-radius: 10px; }
+.blockers ul { font-size: 13px; color: #efddc7; margin: 9px 0 0; padding-left: 18px; }
+.rights label { gap: 4px; }
+.rights .review { padding-block: 6px; }
 dt { font-size: 13px; color: var(--sub); }

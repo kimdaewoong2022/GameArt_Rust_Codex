@@ -1,4 +1,4 @@
-import type { Batch, Job, Kind, Project, Style } from "./api";
+import type { Batch, Job, Kind, Project, Reference, Style } from "./api";
 
 export const kinds = { character: "캐릭터", background: "배경" };
 export const variants = {
@@ -10,6 +10,8 @@ export const variants = {
     ["초상화", "Head and shoulders portrait, a neutral expression."],
     ["미소", "Head and shoulders portrait with a gentle smile."],
     ["놀람", "Head and shoulders portrait with a surprised expression."],
+    ["걷기", "Full body, dynamic walking pose, mid-stride."],
+    ["달리기", "Full body, running pose with natural balance."],
   ],
   background: [
     ["기본", ""],
@@ -60,9 +62,23 @@ export function reuseDraft(job: Job): Draft {
   const hasSuffix = suffix !== "" && prompt.endsWith(suffix);
   return {
     batchId: crypto.randomUUID(), kind, width, height, version, mode, seed, count: 1, excluded: [],
-    referenceId: job.referenceId, trendIds: job.trendIds,
-    views: [hasSuffix ? view : ""], prompt: hasSuffix ? prompt.slice(0, -suffix.length) : prompt,
+    referenceId: job.referenceId, trendIds: job.trendIds, locks: job.locks, scene: job.scene,
+    parentJobId: job.parentJobId, revisionOf: job.revisionOf,
+    views: [job.basePrompt || hasSuffix ? view : ""],
+    prompt: job.basePrompt || (hasSuffix ? prompt.slice(0, -suffix.length) : prompt),
   };
+}
+export function deriveDraft(job: Job, reference?: Reference): Draft {
+  const draft = reuseDraft(job);
+  if (!reference) return { ...draft, revisionOf: job.id };
+  return { ...draft, referenceId: reference.id, parentJobId: job.id, revisionOf: undefined,
+    prompt: "", views: [""], seed: randomSeed(), trendIds: [] };
+}
+export function updateReference(draft: Draft, previous: Job | undefined, parent: Job | undefined, reference?: Reference) {
+  const locks = Object.fromEntries(Object.entries(draft.locks ?? {}).filter(([key]) => !previous?.locks?.[key]));
+  const scene = Object.fromEntries(Object.entries(draft.scene ?? {}).filter(([key]) => !parent?.locks?.[key]));
+  return { ...draft, referenceId: reference?.id, parentJobId: reference?.parentJobId, revisionOf: undefined,
+    scene: { ...parent?.scene, ...scene }, locks: { ...locks, ...parent?.locks } };
 }
 export function buildBatch(draft: Draft): Batch | string {
   const { seed, count, sourcePrompt: _sourcePrompt, ...batch } = draft;
@@ -81,7 +97,11 @@ export function buildBatch(draft: Draft): Batch | string {
   if (!/^(0|[1-9]\d{0,19})$/.test(seed) || BigInt(seed) + BigInt(count - 1) > 18446744073709551615n) {
     return "시드 범위는 0~18446744073709551615입니다. 앞에 불필요한 0을 넣지 마세요.";
   }
-  return { ...batch, seeds: Array.from({ length: count }, (_, i) => String(BigInt(seed) + BigInt(i))) };
+  const clean = (fields: Record<string, string> = {}) => Object.fromEntries(
+    Object.entries(fields).filter(([, value]) => value.trim()).map(([key, value]) => [key, value.trim()]),
+  );
+  return { ...batch, scene: clean(batch.scene), locks: clean(batch.locks),
+    seeds: Array.from({ length: count }, (_, i) => String(BigInt(seed) + BigInt(i))) };
 }
 export const pending = (job: Job) => ["queued", "submitting", "submitted", "running", "saving"].includes(job.state);
 export const successful = (job: Job) => job.state === "succeeded" && job.mode === "real" && !!job.output;
