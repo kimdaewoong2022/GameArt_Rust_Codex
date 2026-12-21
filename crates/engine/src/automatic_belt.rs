@@ -76,8 +76,8 @@ impl Belt {
             _ => None,
         }
     }
-    // Avoid covering a hand or a jacket with a sparse or scattered patch.
-    pub fn patch(self, top: u32, height: u32, canvas: u32) -> Option<gameart_studio::RearPatch> {
+    // Distinguish a compact pouch from scattered colour on clothing.
+    pub fn compact_region(self) -> Option<[u32; 4]> {
         let spot = match (self.left, self.right) {
             (Some(a), None) | (None, Some(a)) => a,
             _ => return None,
@@ -101,13 +101,7 @@ impl Belt {
         if !(12..=32).contains(&w) || !(14..=36).contains(&h) || spot.area * 2 < w * h {
             return None;
         }
-        let patch = gameart_studio::RearPatch {
-            x: (x - 2) * 5,
-            y: (top + height * (y - 2) / 200) * 1000 / canvas,
-            w: (w + 4) * 5,
-            h: height * (h + 4) * 5 / canvas,
-        };
-        patch.valid().then_some(patch)
+        Some([x, y, last, bottom])
     }
 
     // Compare warm metal highlights inside the two coloured pouches.
@@ -145,7 +139,7 @@ impl Belt {
         )
     }
 
-    // Only used when a single compact attachment is protected by a patch.
+    // Only used for a single compact attachment with a reliable side.
     pub fn rear_prompt(self, cases: [bool; 2]) -> (String, String) {
         let (edge, hip) = if self.left.is_some() {
             ("LEFT", "left")
@@ -337,8 +331,8 @@ fn dark_red_duplicate_and_remote_highlights() {
         }
     }
     let one = detect(&im, 0, 199).unwrap();
-    let patch = one.patch(0, 199, 200).unwrap();
-    assert!(patch.y + patch.h < 560);
+    let [_, _, _, bottom] = one.compact_region().unwrap();
+    assert!(bottom < 110);
     for y in 87..110 {
         for x in 124..132 {
             im.put_pixel(x, y, red);
@@ -359,12 +353,12 @@ fn belt_side_is_anatomical_and_clothing_is_excluded() {
     let a = detect(&im, 0, 199).unwrap();
     assert!(a.prompt().contains("left hip"));
     assert!(a.rear_prompt([false; 2]).0.contains("LEFT edge"));
-    let patch = a.patch(0, 199, 200).unwrap();
-    assert!(patch.x > 500 && patch.valid());
+    let bounds = a.compact_region().unwrap();
+    assert!(bounds[0] > 100 && bounds[2] < 150);
     for y in 85..116 {
         im.put_pixel(144, y, red);
     }
-    assert_eq!(detect(&im, 0, 199).unwrap().patch(0, 199, 200), Some(patch));
+    assert_eq!(detect(&im, 0, 199).unwrap().compact_region(), Some(bounds));
     let mut shifted = RgbImage::from_pixel(200, 200, image::Rgb([244; 3]));
     for y in 97..120 {
         for x in 115..130 {
@@ -389,7 +383,7 @@ fn belt_side_is_anatomical_and_clothing_is_excluded() {
         }
     }
     assert!(detect(&im, 0, 199).unwrap().prompt().contains("each hip"));
-    assert!(detect(&im, 0, 199).unwrap().patch(0, 199, 200).is_none());
+    assert!(detect(&im, 0, 199).unwrap().compact_region().is_none());
     for y in 70..110 {
         for x in 75..125 {
             im.put_pixel(x, y, red);

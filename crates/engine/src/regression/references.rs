@@ -405,10 +405,9 @@ fn automatic_single_pouch_keeps_rear_instructions_out_of_other_five_jobs() {
             assert_eq!(job.mirror_rear, i == 2);
             assert_eq!(job.prompt.contains("plain fabric"), i == 2);
             assert_eq!(job.prompt.contains("retain the exact outfit"), i == 0);
-            assert_eq!(job.rear_patches.len(), usize::from(i == 2));
+            assert!(job.rear_patches.is_empty());
             assert_eq!(job.face_mask.is_some(), i >= 3);
         }
-        assert_eq!(jobs[2].rear_patches[0].x > 500, left);
         assert!(
             jobs[2]
                 .prompt

@@ -515,10 +515,12 @@ pub fn plan(studio: &Studio, pid: &str, rid: &str, version: u32, seed: u64) -> R
             if gear.is_empty()
                 && low.is_none()
                 && gameart_studio::rear_aspect_fits(w, h, ow, oh)
-                && let Some(patch) = item.patch(top, height, h)
+                && item.compact_region().is_some()
             {
+                // A front-facing thumb or sleeve often crosses this region.
+                // Preserve placement via the rear prompt and belt checks;
+                // copying the rectangle would paste a second hand over it.
                 pouch = Some(item.rear_prompt(belt::thigh_cases(&im, top, height)));
-                b["rearPatches"] = json!([patch]);
             }
         }
         if !face
