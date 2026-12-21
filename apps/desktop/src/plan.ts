@@ -69,7 +69,9 @@ export function reuseDraft(job: Job): Draft {
     referenceId: job.referenceId, trendIds: job.trendIds, locks: job.locks, scene: job.scene,
     parentJobId: job.parentJobId, revisionOf: job.revisionOf,
     portraitCrop: isPortraitView(view) ? job.portraitCrop ?? null : undefined,
+    faceMask: isPortraitView(view) && job.portraitCrop ? job.faceMask : undefined,
     mirrorRear: view === rearView ? !!job.mirrorRear : undefined,
+    rearPatches: view === rearView && job.mirrorRear ? job.rearPatches : undefined,
     views: [job.basePrompt || hasSuffix ? view : ""],
     prompt: job.basePrompt || (hasSuffix ? prompt.slice(0, -suffix.length) : prompt),
   };
@@ -78,22 +80,24 @@ export function deriveDraft(job: Job, reference?: Reference): Draft {
   const draft = reuseDraft(job);
   if (!reference) return { ...draft, revisionOf: job.id };
   return { ...draft, referenceId: reference.id, parentJobId: job.id, revisionOf: undefined,
-    portraitCrop: undefined, mirrorRear: undefined,
+    portraitCrop: undefined, faceMask: undefined, mirrorRear: undefined, rearPatches: undefined,
     prompt: "", views: [""], seed: randomSeed(), trendIds: [] };
 }
 export function updateReference(draft: Draft, previous: Job | undefined, parent: Job | undefined, reference?: Reference) {
   const locks = Object.fromEntries(Object.entries(draft.locks ?? {}).filter(([key]) => !previous?.locks?.[key]));
   const scene = Object.fromEntries(Object.entries(draft.scene ?? {}).filter(([key]) => !parent?.locks?.[key]));
   return { ...draft, referenceId: reference?.id, parentJobId: reference?.parentJobId, revisionOf: undefined,
-    portraitCrop: undefined, mirrorRear: undefined,
+    portraitCrop: undefined, faceMask: undefined, mirrorRear: undefined, rearPatches: undefined,
     scene: { ...parent?.scene, ...scene }, locks: { ...locks, ...parent?.locks } };
 }
 export function buildBatch(draft: Draft): Batch | string {
   const { seed, count, sourcePrompt: _sourcePrompt, ...batch } = draft;
   const characterReference = batch.kind === "character" && !!batch.referenceId;
   if (!characterReference || !batch.views.some(isPortraitView) || !batch.portraitCrop) delete batch.portraitCrop;
+  if (!batch.portraitCrop || batch.width !== batch.height) delete batch.faceMask;
   if (characterReference && batch.views.includes(rearView)) batch.mirrorRear ??= true;
   else delete batch.mirrorRear;
+  if (!batch.mirrorRear || !batch.rearPatches?.length) delete batch.rearPatches;
   if (!batch.prompt.trim()) return batch.referenceId
     ? "참조 이미지에서 유지할 요소와 바꿀 내용을 적어 주세요."
     : "프롬프트를 입력하면 조합을 확인할 수 있습니다.";

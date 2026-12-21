@@ -48,8 +48,12 @@ window.addEventListener("DOMContentLoaded", async () => {
     const crop = await wait("portrait control", () => query(".portrait-frame input[type=checkbox]:enabled"));
     if (!crop.checked) crop.click();
     await wait("portrait preview", () => query(".portrait-preview svg[role=img]"));
+    (await wait("mask option", () => query(".mask-option input:enabled"))).click();
+    await wait("face bounds", () => query(".portrait-preview ellipse") && query(".mask-controls input"));
+    await click("측면·후면만");
+    await wait("preserve front", () => queryAllActive() === 2 && query(".turnaround-note input:checked"));
     await click("3면도 선택");
-    await wait("rear view mirror", () => query(".turnaround-note input:checked") && !query(".portrait-preview"));
+    await wait("rear view mirror", () => queryAllActive() === 3 && query(".turnaround-note input:checked") && !query(".portrait-preview"));
     for (const active of document.querySelectorAll(".choices button[aria-pressed=true]")) {
       active.click();
       await wait("clear preset", () => active.getAttribute("aria-pressed") === "false");

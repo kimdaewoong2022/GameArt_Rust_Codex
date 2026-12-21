@@ -1,11 +1,142 @@
 use super::*;
 use base64::{Engine as _, engine::general_purpose::STANDARD};
+use gameart_studio::{FaceMask, PortraitCrop, RearPatch};
 use image::{Rgb, Rgba};
 
 fn fixture(image: DynamicImage, format: ImageFormat) -> String {
     let mut bytes = Cursor::new(Vec::new());
     image.write_to(&mut bytes, format).unwrap();
     STANDARD.encode(bytes.into_inner())
+}
+
+fn masked_portrait(batch: &mut Batch) {
+    batch.views = vec!["Head and shoulders portrait with a surprised expression.".into()];
+    batch.portrait_crop = Some(PortraitCrop {
+        x: 22,
+        y: 31,
+        size: 128,
+    });
+    batch.face_mask = Some(FaceMask {
+        cx: 375,
+        cy: 500,
+        rx: 250,
+        ry: 125,
+    });
+}
+
+fn protected_rear(batch: &mut Batch) {
+    batch.views = vec!["Full-body rear view, facing away from the viewer.".into()];
+    batch.mirror_rear = true;
+    batch.rear_patches = vec![
+        RearPatch {
+            x: 111,
+            y: 114,
+            w: 132,
+            h: 271,
+        },
+        RearPatch {
+            x: 231,
+            y: 0,
+            w: 244,
+            h: 448,
+        },
+    ];
+}
+
+#[test]
+fn rear_patches_mirror_the_verified_gear_and_use_max_feather_when_overlapping() {
+    for size in [512, 256] {
+        let folder = tempfile::tempdir().unwrap();
+        let (engine, pid, mut batch) = project(folder.path());
+        let db = &engine.studio;
+        let original = image::RgbImage::from_fn(size, size, |x, y| Rgb([x as u8, y as u8, 0]));
+        let expected = if size == 512 {
+            original.clone()
+        } else {
+            image::imageops::resize(&original, 512, 512, image::imageops::FilterType::Lanczos3)
+        };
+        let data = fixture(original.into(), ImageFormat::Png);
+        let source = import_reference(db, &pid, "staff", &data, true).unwrap();
+        batch.reference_id = Some(source.id.clone());
+        protected_rear(&mut batch);
+        db.enqueue_batch(&pid, batch).unwrap();
+        let job = db.claim_next(&pid, true).unwrap().unwrap();
+        let blue = Rgb([0, 0, 255]);
+        let generated = image::RgbImage::from_pixel(512, 512, blue);
+        let png = STANDARD
+            .decode(fixture(generated.into(), ImageFormat::Png))
+            .unwrap();
+        media::save(db, &pid, &job, &png).unwrap();
+        let out = image::open(db.image_path(&pid, &job.id).unwrap())
+            .unwrap()
+            .into_rgb8();
+        for (x, y, pixel) in expected.enumerate_pixels() {
+            let result = out.get_pixel(511 - x, y);
+            if (60..121).contains(&x) && (62..194).contains(&y)
+                || (122..240).contains(&x) && (4..226).contains(&y)
+            {
+                assert_eq!(result, pixel);
+            }
+            if !((56..125).contains(&x) && (58..198).contains(&y)
+                || (118..244).contains(&x) && y < 230)
+            {
+                assert_eq!(*result, blue);
+            }
+        }
+        // The edge, two pixels inward, then depth 3 in *both* rectangles.
+        assert_eq!(out.get_pixel(511 - 56, 100)[2], 255);
+        assert_eq!(out.get_pixel(511 - 58, 100)[2], 128);
+        assert_eq!(out.get_pixel(511 - 121, 100)[2], 40);
+        fs::write(db.reference_path(&pid, &source.id).unwrap(), b"changed").unwrap();
+        assert!(
+            media::save(db, &pid, &job, &png)
+                .unwrap_err()
+                .to_string()
+                .contains("HASH_MISMATCH")
+        );
+    }
+}
+
+#[test]
+fn masked_save_uses_the_verified_crop_outside_the_face_even_after_restart() {
+    let folder = tempfile::tempdir().unwrap();
+    let (engine, pid, mut batch) = project(folder.path());
+    let original = image::RgbImage::from_fn(168, 171, |x, y| Rgb([x as u8, y as u8, 0]));
+    let expected = DynamicImage::ImageRgb8(original.clone())
+        .crop_imm(22, 31, 128, 128)
+        .resize_exact(512, 512, image::imageops::FilterType::Lanczos3)
+        .into_rgb8();
+    let data = fixture(original.into(), ImageFormat::Png);
+    let source = import_reference(&engine.studio, &pid, "guide", &data, true).unwrap();
+    batch.reference_id = Some(source.id.clone());
+    masked_portrait(&mut batch);
+    engine.studio.enqueue_batch(&pid, batch).unwrap();
+    drop(engine);
+    let engine = Engine::open(folder.path()).unwrap();
+    let db = &engine.studio;
+    let job = db.claim_next(&pid, true).unwrap().unwrap();
+    let face = Rgb([0, 0, 255]);
+    let generated = image::RgbImage::from_pixel(512, 512, face);
+    let png = STANDARD
+        .decode(fixture(generated.into(), ImageFormat::Png))
+        .unwrap();
+    let save = || media::save(db, &pid, &job, &png);
+    let digest = save().unwrap();
+    let result = fs::read(db.image_path(&pid, &job.id).unwrap()).unwrap();
+    assert_eq!(digest, weights::hash(&result));
+    let result = image::load_from_memory(&result).unwrap().into_rgb8();
+    for (x, y, pixel) in result.enumerate_pixels() {
+        let radius = ((x as f64 + 0.5 - 192.0) / 128.0).hypot((y as f64 + 0.5 - 256.0) / 64.0);
+        if radius >= 1.0 {
+            assert_eq!(pixel, expected.get_pixel(x, y));
+        } else if radius <= 0.8 {
+            assert_eq!(*pixel, face);
+        }
+    }
+    assert!((100..150).contains(&result.get_pixel(307, 256)[2]));
+    assert_eq!(save().unwrap(), digest);
+    fs::write(db.reference_path(&pid, &source.id).unwrap(), b"changed").unwrap();
+    assert!(save().unwrap_err().to_string().contains("HASH_MISMATCH"));
 }
 
 #[test]
@@ -77,14 +208,33 @@ fn reply(mut socket: TcpStream, body: Value) {
 
 #[test]
 fn edit_uploads_only_the_verified_png_and_recovers_the_matching_output() {
+    verify_recovery(None);
+}
+
+#[test]
+fn masked_recovery_requires_the_same_local_compositing_recipe() {
+    verify_recovery(Some(masked_portrait));
+}
+
+#[test]
+fn changing_a_rear_patch_rejects_previous_server_history() {
+    verify_recovery(Some(protected_rear));
+}
+
+fn verify_recovery(transform: Option<fn(&mut Batch)>) {
     let folder = tempfile::tempdir().unwrap();
     let (engine, pid, mut batch) = project(folder.path());
     let db = &engine.studio;
-    let data = fixture(DynamicImage::new_rgb8(20, 30), ImageFormat::Jpeg);
+    let data = fixture(DynamicImage::new_rgb8(168, 168), ImageFormat::Jpeg);
     let source = import_reference(db, &pid, "private.jpg", &data, true).unwrap();
     batch.reference_id = Some(source.id.clone());
+    let masked = transform.is_some();
+    if let Some(apply) = transform {
+        apply(&mut batch);
+    }
     db.enqueue_batch(&pid, batch).unwrap();
     let job = db.claim_next(&pid, true).unwrap().unwrap();
+    let expected_hash = graph_hash_for_job(&job);
     let (_, png) = reference::checked(db, &pid, &source.id).unwrap();
     let listener = TcpListener::bind(("127.0.0.1", 0)).unwrap();
     let port = listener.local_addr().unwrap().port();
@@ -114,19 +264,27 @@ fn edit_uploads_only_the_verified_png_and_recovers_the_matching_output() {
         let graph = &body["prompt"];
         assert_eq!(graph["76"]["inputs"]["image"], format!("gameart/{name}"));
         assert_eq!(graph["75:122"]["inputs"]["pixels"], json!(["75:80", 0]));
-        assert_eq!(graph["75:80"]["inputs"]["image"], json!(["76", 0]));
+        if masked {
+            assert_eq!(graph["75:80"]["inputs"]["image"], json!(["77", 0]));
+            assert_eq!(body["extra_data"]["gameart_composite"], expected_hash);
+        } else {
+            assert_eq!(graph["75:80"]["inputs"]["image"], json!(["76", 0]));
+            assert!(body["extra_data"].get("gameart_composite").is_none());
+        }
         reply(socket, json!({"prompt_id":id,"node_errors":{}}));
-        let socket = listener.accept().unwrap().0;
-        let (route, _) = request(&socket);
-        assert!(route.starts_with(&format!("GET /history/{id} ")));
-        reply(
-            socket,
-            json!({id:{
-                "prompt":[0,id,graph,body["extra_data"]],
-                "status":{"completed":true,"status_str":"success"},
-                "outputs":{"9":{"images":[{"type":"output","subfolder":"gameart","filename":filename}]}}
-            }}),
-        );
+        for _ in 0..if masked { 2 } else { 1 } {
+            let socket = listener.accept().unwrap().0;
+            let (route, _) = request(&socket);
+            assert!(route.starts_with(&format!("GET /history/{id} ")));
+            reply(
+                socket,
+                json!({id:{
+                    "prompt":[0,id,graph,body["extra_data"]],
+                    "status":{"completed":true,"status_str":"success"},
+                    "outputs":{"9":{"images":[{"type":"output","subfolder":"gameart","filename":filename}]}}
+                }}),
+            );
+        }
     });
     let mut unknown = false;
     let run = Run::new(db, &pid, &job, port, false);
@@ -135,6 +293,19 @@ fn edit_uploads_only_the_verified_png_and_recovers_the_matching_output() {
         .unwrap()
         .unwrap();
     db.submitted(&pid, &job.id, &prompt, port).unwrap();
+    if masked {
+        let mut changed = db.job(&pid, &job.id).unwrap();
+        if let Some(mask) = &mut changed.face_mask {
+            mask.cx += 1;
+        } else {
+            changed.rear_patches[0].x += 1;
+        }
+        let other = Run::new(db, &pid, &changed, port, false);
+        let err = client
+            .monitor(&other, &prompt, &mut true, None)
+            .unwrap_err();
+        assert!(err.to_string().contains("SUBMIT_UNKNOWN"));
+    }
     assert_eq!(
         client
             .monitor(&run, &prompt, &mut unknown, None)

@@ -535,6 +535,8 @@ fn delivery_pins_each_reference_transform_and_requires_restore_after_trash() {
     let db = &engine.studio;
     let source = db.derive_reference(&pid, &root.id).unwrap();
     let crop = json!({"x":111,"y":32,"size":288});
+    let mask = json!({"cx":500,"cy":400,"rx":220,"ry":200});
+    let patches = json!([{"x":110,"y":150,"w":90,"h":760}]);
     let batch = serde_json::from_value(json!({
         "batchId":Uuid::new_v4().to_string(),"version":1,"kind":"character",
         "mode":"real","seeds":["42"],"excluded":[],
@@ -542,7 +544,8 @@ fn delivery_pins_each_reference_transform_and_requires_restore_after_trash() {
                  "Head and shoulders portrait with a serious frown.",
                  "Full-body rear view, facing away from the viewer."],
         "prompt":"keep the same face","width":512,"height":512,
-        "referenceId":source.id,"portraitCrop":crop,"mirrorRear":true
+        "referenceId":source.id,"portraitCrop":crop,"faceMask":mask,
+        "mirrorRear":true,"rearPatches":patches
     }))
     .unwrap();
     db.enqueue_batch(&pid, batch).unwrap();
@@ -581,25 +584,25 @@ fn delivery_pins_each_reference_transform_and_requires_restore_after_trash() {
     let path = publish(&portrait).unwrap();
     let record = read_json(&path.join("private/record.json"));
     assert_eq!(record["assets"][0]["job"]["portraitCrop"], crop);
+    assert_eq!(record["assets"][0]["job"]["faceMask"], mask);
     assert_eq!(
         record["assets"][0]["job"]["output"]["graphHash"],
         graph_hash_for_job(&portrait)
     );
     let public = read_json(&path.join("delivery/manifest.json")).to_string();
     assert!(!public.contains("portraitCrop") && !public.contains("graphHash"));
+    assert!(!public.contains("faceMask"));
     let rear = claim();
     assert!(rear.mirror_rear && rear.portrait_crop.is_none());
     finish(&rear);
     let path = deliver(db, &pid, request_for("back", vec![item(&rear, "rear")])).unwrap();
     let record = read_json(&path.join("private/record.json"));
     assert_eq!(record["assets"][0]["job"]["mirrorRear"], true);
+    assert_eq!(record["assets"][0]["job"]["rearPatches"], patches);
     assert_eq!(
         record["assets"][0]["job"]["output"]["graphHash"],
         graph_hash_for_job(&rear)
     );
-    assert!(
-        !read_json(&path.join("delivery/manifest.json"))
-            .to_string()
-            .contains("mirrorRear")
-    );
+    let public = read_json(&path.join("delivery/manifest.json")).to_string();
+    assert!(!public.contains("mirrorRear") && !public.contains("rearPatches"));
 }

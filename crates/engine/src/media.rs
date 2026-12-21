@@ -14,6 +14,8 @@ use std::{
 };
 use tempfile::{Builder, NamedTempFile};
 
+mod composite;
+
 pub(super) fn decode(bytes: &[u8], job: &Job) -> Result<DynamicImage> {
     ensure!(
         bytes.len() as u64 <= MAX_PNG && bytes.get(0..8) == Some(b"\x89PNG\r\n\x1a\n"),
@@ -43,7 +45,9 @@ fn read_png(path: PathBuf) -> Result<Vec<u8>> {
 }
 
 pub(crate) fn save(studio: &Studio, pid: &str, job: &Job, bytes: &[u8]) -> Result<String> {
-    decode(bytes, job)?;
+    let generated = decode(bytes, job)?;
+    let composite = composite::png(studio, pid, job, generated)?;
+    let bytes = composite.as_deref().unwrap_or(bytes);
     let digest = hash(bytes);
     let target = studio.image_path(pid, &job.id)?;
     if target.try_exists()? {

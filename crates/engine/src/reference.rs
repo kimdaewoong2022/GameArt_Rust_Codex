@@ -22,7 +22,7 @@ fn decode_still(mut decoder: impl ImageDecoder, limits: Limits) -> Result<Dynami
     Ok(image)
 }
 
-fn normalize(bytes: &[u8]) -> Result<RgbImage> {
+pub(super) fn normalize(bytes: &[u8]) -> Result<RgbImage> {
     use image::codecs::{jpeg::JpegDecoder, png::PngDecoder, webp::WebPDecoder};
     let mut limits = Limits::default();
     limits.max_image_width = Some(MAX_REFERENCE_AXIS);

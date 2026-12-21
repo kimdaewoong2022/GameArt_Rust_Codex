@@ -6,6 +6,90 @@ const REAR: &str = "Full-body rear view, facing away from the viewer.";
 const SMILE: &str = "Head and shoulders portrait with a gentle smile.";
 
 #[test]
+fn camera_keeps_the_weapon_separate_from_a_far_hip_pouch_and_front_clasp() {
+    let b = Batch {
+        reference_id: Some(Uuid::new_v4().to_string()),
+        views: [FRONT, LEFT, REAR, SMILE, "Bowing"]
+            .map(String::from)
+            .to_vec(),
+        mirror_rear: true,
+        locks: [
+            ("equipment".into(), "leather pouch on right hip".into()),
+            ("weapon".into(), "long silver axe".into()),
+            ("weaponSide".into(), "left hand".into()),
+            (
+                "ornaments".into(),
+                "silver rivets, square front clasp".into(),
+            ),
+        ]
+        .into(),
+        portrait_crop: Some(PortraitCrop {
+            x: 0,
+            y: 0,
+            size: 256,
+        }),
+        ..batch("real")
+    };
+    let preview = preview_batch(&b).unwrap();
+    assert!(preview[0].prompt.contains("left hand on the RIGHT"));
+    assert!(preview[0].prompt.contains("LEFT edge of the waist"));
+    assert!(
+        preview[1]
+            .prompt
+            .contains("left hand on the visible near side")
+    );
+    assert!(!preview[1].prompt.contains("leather pouch"));
+    assert!(preview[2].prompt.contains("left hand on the LEFT"));
+    assert!(preview[2].prompt.contains("RIGHT edge of the waist"));
+    assert!(preview[2].prompt.contains("silver rivets"));
+    assert!(!preview[2].prompt.contains("square front clasp"));
+    assert!(!preview[3].prompt.contains("silver axe"));
+    assert!(!preview[3].prompt.contains("leather pouch"));
+    assert!(preview[4].prompt.contains("square front clasp"));
+    assert!(preview[4].prompt.ends_with("Bowing"));
+}
+
+#[test]
+fn right_hand_hip_and_back_mounts_have_different_camera_instructions() {
+    let mut b = Batch {
+        reference_id: Some(Uuid::new_v4().to_string()),
+        views: [FRONT, LEFT, REAR].map(String::from).to_vec(),
+        ..batch("real")
+    };
+    for (mount, front, side, rear) in [
+        (
+            "오른손",
+            "right hand on the LEFT",
+            "far side",
+            "right hand on the RIGHT",
+        ),
+        (
+            "left hip",
+            "left hip on the RIGHT",
+            "visible left hip",
+            "left hip on the LEFT",
+        ),
+        (
+            "right hip",
+            "right hip on the LEFT",
+            "far side",
+            "right hip on the RIGHT",
+        ),
+        (
+            "back",
+            "behind the torso",
+            "behind the shoulder",
+            "across the back",
+        ),
+    ] {
+        b.locks.insert("weaponSide".into(), mount.into());
+        for (combo, expected) in preview_batch(&b).unwrap().iter().zip([front, side, rear]) {
+            assert!(combo.prompt.contains(expected), "{mount} {expected}");
+        }
+    }
+}
+
+#[test]
 fn hip_mount_is_subject_relative_and_free_edits_are_untouched() {
     let mut b = Batch {
         reference_id: Some(Uuid::new_v4().to_string()),
@@ -107,4 +191,221 @@ fn waist_gear_stays_in_history_outside_the_face_frame() {
     assert!(!jobs[0].mirror_rear && jobs[1].mirror_rear);
     assert_eq!(jobs[0].portrait_crop, b.portrait_crop);
     assert!(jobs[1].portrait_crop.is_none());
+}
+
+#[test]
+fn face_mask_requires_a_bounded_ellipse_on_a_square_cropped_portrait() {
+    let (_root, studio, pid) = open();
+    let source = import_reference(&studio, &pid);
+    let mask = FaceMask {
+        cx: 500,
+        cy: 30,
+        rx: 500,
+        ry: 30,
+    };
+    let valid = Batch {
+        reference_id: Some(source.id),
+        views: vec![SMILE.into()],
+        portrait_crop: Some(PortraitCrop {
+            x: 0,
+            y: 0,
+            size: 128,
+        }),
+        face_mask: Some(mask),
+        ..batch("real")
+    };
+    assert!(studio.preview(&pid, &valid).is_ok());
+    for invalid in [
+        FaceMask { cx: 501, ..mask },
+        FaceMask { cy: 29, ..mask },
+        FaceMask { ry: 29, ..mask },
+        FaceMask { rx: 501, ..mask },
+        FaceMask {
+            cx: u32::MAX,
+            ..mask
+        },
+        FaceMask {
+            ry: u32::MAX,
+            ..mask
+        },
+    ] {
+        let b = Batch {
+            face_mask: Some(invalid),
+            ..valid.clone()
+        };
+        assert!(studio.preview(&pid, &b).is_err());
+        assert!(studio.enqueue_batch(&pid, b).is_err());
+    }
+    for invalid in [
+        Batch {
+            portrait_crop: None,
+            ..valid.clone()
+        },
+        Batch {
+            reference_id: None,
+            ..valid.clone()
+        },
+        Batch {
+            height: 768,
+            ..valid.clone()
+        },
+        Batch {
+            kind: "background".into(),
+            ..valid.clone()
+        },
+        Batch {
+            views: vec![FRONT.into()],
+            ..valid
+        },
+    ] {
+        assert!(studio.preview(&pid, &invalid).is_err());
+        assert!(studio.enqueue_batch(&pid, invalid).is_err());
+    }
+    assert!(studio.snapshot(&pid).unwrap().jobs.is_empty());
+}
+
+#[test]
+fn weapon_position_and_ornaments_are_inherited_and_cannot_be_replaced() {
+    let (_root, studio, pid) = open();
+    let b = Batch {
+        locks: [
+            ("weapon".into(), "single silver scimitar".into()),
+            ("weaponSide".into(), "왼손".into()),
+            ("ornaments".into(), "three brass clasps".into()),
+        ]
+        .into(),
+        ..batch("real")
+    };
+    let original = finish(&studio, &pid, b);
+    let source = promote(&studio, &pid, &original.id);
+    let mut plan = Batch {
+        reference_id: Some(source.id),
+        views: vec![FRONT.into(), LEFT.into(), REAR.into()],
+        ..batch("real")
+    };
+    for key in original.locks.keys() {
+        plan.locks.insert(key.clone(), "changed".into());
+        assert!(studio.preview(&pid, &plan).is_err());
+        assert!(studio.enqueue_batch(&pid, plan.clone()).is_err());
+        plan.locks.clear();
+    }
+    studio.enqueue_batch(&pid, plan).unwrap();
+    let jobs = studio.snapshot(&pid).unwrap().jobs;
+    assert_eq!(jobs.len(), 4);
+    for job in &jobs[1..] {
+        assert_eq!(job.locks, original.locks);
+        assert_eq!(job.parent_job_id.as_deref(), Some(original.id.as_str()));
+    }
+}
+
+#[test]
+fn rear_patches_require_a_mirrored_character_and_matching_reference_aspect() {
+    assert!(rear_aspect_fits(100, 100, 103, 100));
+    assert!(!rear_aspect_fits(100, 100, 96, 100));
+    assert!(!rear_aspect_fits(0, 100, 100, 0));
+    assert!(rear_aspect_fits(u32::MAX, u32::MAX, u32::MAX, u32::MAX));
+    let (_root, studio, pid) = open();
+    let source = import_reference(&studio, &pid);
+    let patch = RearPatch {
+        x: 990,
+        y: 0,
+        w: 10,
+        h: 1000,
+    };
+    let mut b = Batch {
+        reference_id: Some(source.id),
+        height: 768,
+        views: vec![REAR.into()],
+        mirror_rear: true,
+        rear_patches: vec![patch; 6],
+        ..batch("real")
+    };
+    assert!(studio.preview(&pid, &b).is_ok());
+    assert_eq!(
+        serde_json::to_value(&b).unwrap()["rearPatches"][0]["x"],
+        990
+    );
+    for invalid in [
+        RearPatch { x: 991, ..patch },
+        RearPatch { y: 1, ..patch },
+        RearPatch { w: 9, ..patch },
+        RearPatch { h: 9, ..patch },
+        RearPatch {
+            x: u32::MAX,
+            ..patch
+        },
+        RearPatch {
+            w: u32::MAX,
+            ..patch
+        },
+    ] {
+        b.rear_patches[0] = invalid;
+        assert!(studio.preview(&pid, &b).is_err());
+        assert!(studio.enqueue_batch(&pid, b.clone()).is_err());
+    }
+    b.rear_patches = vec![patch; 7];
+    assert!(studio.preview(&pid, &b).is_err());
+    b.rear_patches = vec![patch];
+    let reject = |invalid: Batch| {
+        assert!(studio.preview(&pid, &invalid).is_err());
+        assert!(studio.enqueue_batch(&pid, invalid).is_err());
+    };
+    reject(Batch {
+        mirror_rear: false,
+        ..b.clone()
+    });
+    reject(Batch {
+        reference_id: None,
+        ..b.clone()
+    });
+    reject(Batch {
+        height: 1024,
+        ..b.clone()
+    });
+    reject(Batch {
+        kind: "background".into(),
+        ..b.clone()
+    });
+    reject(Batch {
+        views: vec![LEFT.into()],
+        ..b
+    });
+    assert!(studio.snapshot(&pid).unwrap().jobs.is_empty());
+}
+
+#[test]
+fn rear_patches_persist_only_for_rear_jobs_across_reopen_retry_and_reduction() {
+    let (root, studio, pid) = open();
+    let source = import_reference(&studio, &pid);
+    let patch = RearPatch {
+        x: 700,
+        y: 100,
+        w: 150,
+        h: 650,
+    };
+    let patches = vec![patch, RearPatch { x: 80, ..patch }];
+    let b = Batch {
+        reference_id: Some(source.id),
+        height: 768,
+        views: vec![FRONT.into(), REAR.into()],
+        mirror_rear: true,
+        rear_patches: patches.clone(),
+        ..batch("real")
+    };
+    studio.enqueue_batch(&pid, b).unwrap();
+    drop(studio);
+    let studio = Studio::open(&root.path().join("게임 아트 작업실")).unwrap();
+    let front = claim(&studio, &pid);
+    assert!(front.rear_patches.is_empty());
+    studio.fail(&pid, &front.id, "GPU_OOM", false).unwrap();
+    let smaller = studio.reduced_job(&pid, &front.id, 768, 576).unwrap();
+    assert!(!smaller.mirror_rear && smaller.rear_patches.is_empty());
+    let rear = claim(&studio, &pid);
+    assert_eq!(rear.rear_patches, patches);
+    studio.fail(&pid, &rear.id, "GPU_OOM", false).unwrap();
+    assert!(studio.reduced_job(&pid, &rear.id, 768, 768).is_err());
+    let smaller = studio.reduced_job(&pid, &rear.id, 768, 576).unwrap();
+    assert_eq!(smaller.rear_patches, patches);
+    studio.retry_job(&pid, &rear.id).unwrap();
+    assert_eq!(claim(&studio, &pid).rear_patches, patches);
 }

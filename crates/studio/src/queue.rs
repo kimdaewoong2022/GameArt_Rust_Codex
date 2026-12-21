@@ -14,7 +14,9 @@ SELECT j.id, j.batch_id, r.version, r.kind, r.mode, j.view, j.seed_text, j.promp
        json_extract(r.batch_json,'$.prompt'),l.parent_job_id,l.revision_of,
        coalesce(json_extract(r.batch_json,'$.locks'),'{}'),coalesce(json_extract(r.batch_json,'$.scene'),'{}'),
        trash.trashed_at,json_extract(r.batch_json,'$.portraitCrop'),
-       coalesce(json_extract(r.batch_json,'$.mirrorRear'),0)
+       coalesce(json_extract(r.batch_json,'$.mirrorRear'),0),
+       json_extract(r.batch_json,'$.faceMask'),
+       coalesce(json_extract(r.batch_json,'$.rearPatches'),'[]')
 FROM jobs j JOIN recipes r ON r.batch_id=j.batch_id LEFT JOIN assets a ON a.job_id=j.id
 LEFT JOIN attempts t ON t.job_id=j.id AND t.attempt_no=j.attempt AND j.state!='queued'
 LEFT JOIN attempt_metrics m ON m.attempt_id=t.id
@@ -25,13 +27,24 @@ LEFT JOIN trashed_assets trash ON trash.job_id=j.id";
 fn read_job(row: &Row<'_>) -> Result<Job> {
     let view: String = row.get(5)?;
     let mirror_rear = crate::is_rear_view(&view) && row.get::<_, bool>(30)?;
-    let portrait_crop = if crate::is_portrait_view(&view) {
-        row.get::<_, Option<String>>(29)?
-            .as_deref()
-            .map(serde_json::from_str)
-            .transpose()?
+    let rear_patches = if mirror_rear {
+        serde_json::from_str(&row.get::<_, String>(32)?)?
     } else {
-        None
+        Vec::new()
+    };
+    let (portrait_crop, face_mask) = if crate::is_portrait_view(&view) {
+        (
+            row.get::<_, Option<String>>(29)?
+                .as_deref()
+                .map(serde_json::from_str)
+                .transpose()?,
+            row.get::<_, Option<String>>(31)?
+                .as_deref()
+                .map(serde_json::from_str)
+                .transpose()?,
+        )
+    } else {
+        (None, None)
     };
     Ok(Job {
         id: row.get(0)?,
@@ -41,7 +54,9 @@ fn read_job(row: &Row<'_>) -> Result<Job> {
         mode: row.get(4)?,
         view,
         mirror_rear,
+        rear_patches,
         portrait_crop,
+        face_mask,
         seed: row.get(6)?,
         prompt: row.get(7)?,
         width: row.get(8)?,

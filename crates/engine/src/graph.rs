@@ -63,7 +63,16 @@ fn template(workflow: &Workflow, transform: Option<Transform>) -> Value {
 
 // ComfyUI clamps out-of-range coordinates and silently truncates rectangles.
 // A square that would be clipped must never reach the server.
-pub(crate) fn validate_transform(job: &Job, width: u32, height: u32) -> Result<()> {
+fn validate_options(job: &Job) -> Result<()> {
+    if let Some(mask) = job.face_mask {
+        ensure!(
+            mask.valid()
+                && job.portrait_crop.is_some()
+                && gameart_studio::is_portrait_view(&job.view)
+                && job.width == job.height,
+            "얼굴 합성은 영역을 지정한 정사각형 캐릭터 초상화에만 적용할 수 있습니다."
+        );
+    }
     if job.mirror_rear {
         ensure!(
             job.kind == "character"
@@ -73,13 +82,44 @@ pub(crate) fn validate_transform(job: &Job, width: u32, height: u32) -> Result<(
             "좌우 반전은 표정용 자르기 없이 캐릭터 후면 참조 이미지에만 적용할 수 있습니다."
         );
     }
+    if !job.rear_patches.is_empty() {
+        ensure!(
+            job.mirror_rear
+                && job.rear_patches.len() <= gameart_studio::MAX_REAR_PATCHES
+                && job.rear_patches.iter().all(|patch| patch.valid()),
+            "장비 보호 영역은 후면 좌우 반전 참조 안에 지정하세요."
+        );
+    }
     if let Some(crop) = &job.portrait_crop {
         ensure!(
-            job.kind == "character" && job.reference_id.is_some() && crop.fits(width, height),
+            job.kind == "character"
+                && job.reference_id.is_some()
+                && crop.fits(MAX_REFERENCE_AXIS, MAX_REFERENCE_AXIS),
             "표정용 자르기 영역은 캐릭터 참조 이미지 내부의 정사각형이어야 합니다."
         );
     }
     Ok(())
+}
+
+pub(crate) fn validate_transform(job: &Job, width: u32, height: u32) -> Result<()> {
+    validate_options(job)?;
+    if let Some(crop) = job.portrait_crop {
+        ensure!(
+            crop.fits(width, height),
+            "얼굴 참조 영역이 기준본을 벗어납니다."
+        );
+    }
+    if !job.rear_patches.is_empty() {
+        ensure!(
+            gameart_studio::rear_aspect_fits(width, height, job.width, job.height),
+            "후면 장비 보호를 사용하려면 기준본과 출력의 가로세로 비율 차이가 3% 이하여야 합니다."
+        );
+    }
+    Ok(())
+}
+
+pub(crate) fn has_composite(job: &Job) -> bool {
+    job.face_mask.is_some() || !job.rear_patches.is_empty()
 }
 
 fn workflow(job: &Job) -> &'static Workflow {
@@ -113,7 +153,7 @@ pub fn edit_graph_hash() -> String {
     hash(EDIT.api.as_bytes())
 }
 
-/// The variant pins the transform parameters and its wiring. Keep keys in
+/// The variant pins the transform parameters, wiring and local compositing. Keep keys in
 /// canonical order even if a consumer enables serde_json's preserve_order.
 pub fn graph_hash_for_job(job: &Job) -> String {
     if let Some(transform) = Transform::for_job(job) {
@@ -123,7 +163,26 @@ pub fn graph_hash_for_job(job: &Job) -> String {
         };
         let mut graph = template(&EDIT, Some(transform));
         graph.sort_all_objects();
-        hash(format!("{version}\n{graph}").as_bytes())
+        let mut recipe = format!("{version}\n{graph}");
+        if let Some(mask) = job.face_mask {
+            recipe.push_str(&format!(
+                "\nface_lanczos3_smoothstep80_v1\n{},{},{},{}",
+                mask.cx, mask.cy, mask.rx, mask.ry
+            ));
+        }
+        if !job.rear_patches.is_empty() {
+            use std::fmt::Write;
+            write!(
+                recipe,
+                "\nrear_lanczos3_mirror_smoothstep4_paper_v2\n{},{}",
+                job.width, job.height
+            )
+            .unwrap();
+            for patch in &job.rear_patches {
+                write!(recipe, "\n{},{},{},{}", patch.x, patch.y, patch.w, patch.h).unwrap();
+            }
+        }
+        hash(recipe.as_bytes())
     } else {
         hash(workflow(job).api.as_bytes())
     }
@@ -138,7 +197,7 @@ pub(crate) fn check_edit_nodes(info: &Value, version: &str) -> Result<()> {
 }
 
 pub(crate) fn check_job_nodes(job: &Job, info: &Value, version: &str) -> Result<()> {
-    validate_transform(job, MAX_REFERENCE_AXIS, MAX_REFERENCE_AXIS)?;
+    validate_options(job)?;
     check(workflow(job), info, version, Transform::for_job(job))
 }
 
@@ -235,7 +294,7 @@ pub(crate) fn prefix(job: &Job) -> String {
 }
 
 pub(crate) fn matches_reference(api: &Value, job: &Job) -> bool {
-    if validate_transform(job, MAX_REFERENCE_AXIS, MAX_REFERENCE_AXIS).is_err() {
+    if validate_options(job).is_err() {
         return false;
     }
     let Some(id) = &job.reference_id else {
@@ -270,7 +329,7 @@ pub(crate) fn build(job: &Job, uploaded: Option<&str>) -> Result<Value> {
         job.reference_id.is_some() == uploaded.is_some(),
         "참조 이미지와 작업 유형이 일치하지 않습니다."
     );
-    validate_transform(job, MAX_REFERENCE_AXIS, MAX_REFERENCE_AXIS)?;
+    validate_options(job)?;
     let workflow = workflow(job);
     let mut graph = template(workflow, Transform::for_job(job));
     let manifest: Value = serde_json::from_str(workflow.manifest)?;
@@ -545,6 +604,33 @@ mod tests {
     }
 
     #[test]
+    fn face_mask_hash_binds_the_ellipse_and_requires_a_square_portrait_crop() {
+        let mut job = portrait();
+        job.width = 1024;
+        job.height = 1024;
+        let unmasked = graph_hash_for_job(&job);
+        job.face_mask = Some(gameart_studio::FaceMask {
+            cx: 500,
+            cy: 425,
+            rx: 175,
+            ry: 150,
+        });
+        validate_transform(&job, 404, 326).unwrap();
+        let masked = graph_hash_for_job(&job);
+        assert_ne!(masked, unmasked);
+        job.face_mask.as_mut().unwrap().ry += 1;
+        assert_ne!(masked, graph_hash_for_job(&job));
+        job.width = 832;
+        assert!(validate_transform(&job, 404, 326).is_err());
+        job.width = 1024;
+        job.face_mask.as_mut().unwrap().cx = 0;
+        assert!(validate_transform(&job, 404, 326).is_err());
+        job.face_mask.as_mut().unwrap().cx = 500;
+        job.portrait_crop = None;
+        assert!(validate_transform(&job, 404, 326).is_err());
+    }
+
+    #[test]
     fn portrait_requires_a_character_reference_and_a_square_fully_inside_it() {
         let mut job = portrait();
         let path = format!("gameart/{}.png", job.reference_id.as_ref().unwrap());
@@ -559,6 +645,32 @@ mod tests {
         job.portrait_crop = portrait().portrait_crop;
         job.reference_id = None;
         assert!(build(&job, None).is_err());
+    }
+
+    #[test]
+    fn rear_patches_require_a_mirrored_reference_near_the_output_aspect() {
+        let mut job = rear();
+        let path = format!("gameart/{}.png", job.reference_id.as_ref().unwrap());
+        let plain = graph_hash_for_job(&job);
+        let patch = gameart_studio::RearPatch {
+            x: 770,
+            y: 400,
+            w: 200,
+            h: 600,
+        };
+        job.rear_patches.push(patch);
+        assert_ne!(plain, graph_hash_for_job(&job));
+        build(&job, Some(&path)).unwrap();
+        validate_transform(&job, 832, 1216).unwrap();
+        validate_transform(&job, 812, 1216).unwrap();
+        assert!(validate_transform(&job, 800, 1216).is_err());
+        job.mirror_rear = false;
+        assert!(build(&job, Some(&path)).is_err());
+        job.mirror_rear = true;
+        job.rear_patches[0].x = u32::MAX;
+        assert!(build(&job, Some(&path)).is_err());
+        job.rear_patches = vec![patch; gameart_studio::MAX_REAR_PATCHES + 1];
+        assert!(build(&job, Some(&path)).is_err());
     }
 
     #[test]

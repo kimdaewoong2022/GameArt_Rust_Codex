@@ -35,4 +35,24 @@
 .portrait-preview label { font-size: 12px; display: grid; gap: 1px; margin-top: 4px; }
 .portrait-preview input[type="range"] { padding: 0; width: 100%; height: 15px; min-width: 0; accent-color: var(--accent); }
 .portrait-preview small svg { width: 14px; height: 14px; }
+.portrait-preview.masking { grid-template-columns: 1.25fr 1fr; }
+.masking .crop-controls { grid-row: 1; grid-column: 2; }
+.masking > svg { cursor: crosshair; width: min(100%, 275px); justify-self: center; }
+.mask-controls span { display: flex; justify-content: space-between; }
+.mask-controls button { margin-top: 6px; }
+.mask-controls button svg { width: 13px; height: 13px; }
+.mask-option { margin: 12px 0 6px; border-top: 1px solid var(--line); padding-top: 12px; }
+.turnaround-actions, .turnaround-actions .flex { flex-wrap: wrap; }
 .turnaround-note { margin-top: 12px; padding-left: 12px; border-left: 2px solid var(--accent); }
+.rear-patches { margin-top: 9px; border-radius: 8px; padding: 10px; background: var(--surface); }
+.rear-patches summary { color: var(--accent); font-weight: 600; }
+.rear-patches summary small { float: right; }
+.rear-patches p { margin-top: 6px; }
+.rear-patches .row { flex-wrap: wrap; }
+.patch-image { margin: 12px auto; position: relative; max-width: 100%; user-select: none; }
+.patch-image[data-active="true"] { cursor: crosshair; touch-action: none; }
+.patch-image img { display: block; width: 100%; }
+.patch-image span {
+  position: absolute; pointer-events: none; outline: 1px solid #161331;
+  box-shadow: inset 0 0 0 1px #94ffe8; background: #41deaf44;
+}

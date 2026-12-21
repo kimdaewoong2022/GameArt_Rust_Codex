@@ -145,12 +145,16 @@ impl Local {
             _ => bail!("선택한 참조 이미지와 작업 정보가 다릅니다."),
         };
         let requested = Uuid::new_v4().to_string();
-        let payload = json!({
+        let mut payload = json!({
             "prompt":graph::build(job, uploaded.as_deref())?,
             "client_id":run.client_id,
             "prompt_id": requested,
             "extra_data":{"gameart_job_id":job.id,"gameart_attempt":job.attempt}
         });
+        // The server graph alone does not describe local compositing.
+        if graph::has_composite(job) {
+            payload["extra_data"]["gameart_composite"] = json!(graph::graph_hash_for_job(job));
+        }
         if run.cancelling()? {
             return Ok(None);
         }
@@ -218,6 +222,10 @@ fn owns(entry: &Value, job: &Job, id: &str) -> bool {
     entry[1] == id
         && entry[3]["gameart_job_id"] == job.id
         && entry[3]["gameart_attempt"] == job.attempt
+        && match entry[3].get("gameart_composite") {
+            Some(hash) => graph::has_composite(job) && *hash == graph::graph_hash_for_job(job),
+            None => !graph::has_composite(job),
+        }
         && entry[2][graph::output(job)]["inputs"]["filename_prefix"] == graph::prefix(job)
         && graph::matches_reference(&entry[2], job)
 }

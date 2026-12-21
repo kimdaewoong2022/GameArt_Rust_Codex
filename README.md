@@ -4,13 +4,13 @@
 
 ## 이 PC에서 실행
 
-기존 앱의 작업이 끝나면 창을 닫고 [Start-GameArt.cmd](Start-GameArt.cmd)를 실행한다. 기본 포트 8188에 서버가 없으면 전용 ComfyUI를 최소화된 콘솔로 실행한 뒤 앱을 연다. 실행기는 `target\desktop-03\release\gameart.exe`를 먼저 찾고, 없으면 기존 `target\desktop\release`, `target\release` 순으로 찾는다. 서버는 앱과 독립적으로 실행된다. 전용 콘솔은 작업을 마친 후 Ctrl+C로 종료할 수 있다. 기존 프로젝트는 처음 열 때 스키마가 갱신되므로 구버전과 번갈아 열지 않는다.
+기존 앱의 작업이 끝나면 창을 닫고 [Start-GameArt.cmd](Start-GameArt.cmd)를 실행한다. 기본 포트 8188에 서버가 없으면 전용 ComfyUI를 최소화된 콘솔로 실행한 뒤 앱을 연다. 실행기는 `target\desktop-04\release\gameart.exe`를 먼저 찾고, 없으면 기존 `target\desktop-03\release`, `target\desktop\release`, `target\release` 순으로 찾는다. 서버는 앱과 독립적으로 실행된다. 전용 콘솔은 작업을 마친 후 Ctrl+C로 종료할 수 있다. 기존 프로젝트는 처음 열 때 스키마가 갱신되므로 구버전과 번갈아 열지 않는다.
 
 1. 환경 점검에서 본체, 인코더, VAE의 SHA-256과 ComfyUI 그래프를 확인한다. 최초 실행에는 16 GB 이상의 파일을 읽는다. LM Studio 연결은 선택 사항이다.
 2. 프로젝트에 화풍과 제외 요소를 저장한다. **작업실**에서 캐릭터나 배경을 선택하고 프롬프트를 쓴다. **기획·트렌드**에서 직접 등록한 자료를 비교하거나 로컬 LLM을 선택할 수 있다.
 3. 시점과 시드 조합을 펼쳐 원하는 항목만 선택한다. 초기값 **시뮬레이션**은 이미지가 생기지 않는다. 환경 검사 통과 후 **실제 생성**을 선택하면 GPU에서 순서대로 처리한다.
 4. 캐릭터와 배경 모두 [참조 이미지로 시작하기](docs/reference-images.md)를 지원한다. 권한을 확인한 PNG, JPEG, WebP 한 장을 편집에 쓸 수 있다.
-5. **이미지 검수**에서 확대·비교하고 채택, 수정, 반려 이력을 남긴다. **삭제**하면 휴지통으로 이동하고, **복원**하면 원본과 검수 기록을 다시 사용할 수 있다. 채택한 정면 전신을 기준으로 [3면도와 표정 3종](docs/review-consistency.md)을 만들 때 모자·후드, 의상, 장비와 본인 기준 좌우를 지정한다. 수정 요청에서는 지시 사항을 이어받는다.
+5. **이미지 검수**에서 확대·비교하고 채택, 수정, 반려 이력을 남긴다. **삭제**하면 휴지통으로 이동하고, **복원**하면 원본과 검수 기록을 다시 사용할 수 있다. 채택한 정면 전신에서 파생할 때는 의상 장식과 무기 형태·위치를 따로 지정한다. [표정만 변경과 후면 장비 영역 보존](docs/character-gear.md)을 사용해 기준본에서 유지할 부분을 정한다. 수정 요청에서는 지시 사항을 이어받는다.
 6. 내부 시안은 검토 근거와 함께 별도 출력한다. 게임용 납품은 이미지와 모든 상위 출처에 대해 담당자가 용도와 근거를 기록하고 승인해야 한다. [권리 검토와 출력 절차](docs/delivery.md)에 마스크, 피벗, 구성 파일 및 복원 시 동작을 정리했다.
 7. **백업·복원**에서 현재 프로젝트를 저장한다. 복원은 새 프로젝트를 만들고, 대기열을 정지하고, 과거 납품 승인을 보류한다.
 
@@ -23,7 +23,7 @@ Rust MSVC와 C++ 빌드 도구, WebView2, Node.js와 npm이 필요하다. 이 PC
 ~~~powershell
 npm --prefix apps/desktop ci
 npm --prefix apps/desktop run build
-$env:CARGO_TARGET_DIR = "$PWD\target\desktop-03"
+$env:CARGO_TARGET_DIR = "$PWD\target\desktop-04"
 cargo build --release --locked -p gameart --features custom-protocol
 # GPU를 쓸 때 한 번만 실행한다. 경로가 다르면 Python 3.12 실행 파일을 지정한다.
 pwsh -File scripts/Setup-Comfy.ps1 -Python python
@@ -35,11 +35,11 @@ pwsh -File scripts/Setup-Comfy.ps1 -Python python
 ### 설치 파일 만들기
 
 ~~~powershell
-$env:CARGO_TARGET_DIR = "$PWD\target\desktop-03"
+$env:CARGO_TARGET_DIR = "$PWD\target\desktop-04"
 npm --prefix apps/desktop run tauri -- build --bundles nsis -- --locked
 ~~~
 
-`target\desktop-03\release\bundle\nsis`에 사용자별 Windows x64 설치 파일을 만든다. 한국어와 영어를 선택할 수 있다. 앱과 [라이선스 목록](docs/licenses.md), 글꼴·워크플로 고지를 포함한다. 모델, Python, ComfyUI와 LM Studio는 별도로 준비한다. 설치본에서는 서버를 먼저 실행하고 **환경 점검**에서 실제 ComfyUI의 `models` 폴더를 지정한다. 개발 빌드와 설치본은 같은 사용자 데이터 폴더를 사용한다.
+`target\desktop-04\release\bundle\nsis`에 사용자별 Windows x64 설치 파일을 만든다. 한국어와 영어를 선택할 수 있다. 앱과 [라이선스 목록](docs/licenses.md), 글꼴·워크플로 고지를 포함한다. 모델, Python, ComfyUI와 LM Studio는 별도로 준비한다. 설치본에서는 서버를 먼저 실행하고 **환경 점검**에서 실제 ComfyUI의 `models` 폴더를 지정한다. 개발 빌드와 설치본은 같은 사용자 데이터 폴더를 사용한다.
 
 ## 검증
 

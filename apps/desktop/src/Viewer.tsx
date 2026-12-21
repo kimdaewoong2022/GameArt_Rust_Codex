@@ -2,7 +2,7 @@ import * as Dialog from "@radix-ui/react-dialog";
 import { useEffect, useRef, useState } from "react";
 import { CheckCheck, Download, LoaderCircle, Undo2, X, ZoomIn } from "lucide-react";
 import { api, type Job, type Reference, type Review, type ReviewInput, type Snapshot } from "./api";
-import { directionSummary } from "./ArtDirection";
+import { directionSummary, LockedDetails } from "./ArtDirection";
 import { timings } from "./JobControls";
 import { RightsPanel } from "./RightsPanel";
 import { isTrashed, jobName, successful, timestamp } from "./plan";
@@ -17,21 +17,34 @@ const checklist = {
   background: ["원근·지평선", "주요 구조물", "광원·색상", "플레이 영역", "UI 가독성", "문자·로고"],
 };
 
-function PortraitGuide({ src, crop, opacity }: {
-  src: string; crop: NonNullable<Job["portraitCrop"]>; opacity: number;
+function PortraitGuide({ src, crop, opacity, mask }: {
+  src: string; crop: NonNullable<Job["portraitCrop"]>; opacity: number; mask?: Job["faceMask"];
 }) {
   const canvas = useRef<HTMLCanvasElement>(null);
   const { x, y, size } = crop;
+  const { cx, cy, rx, ry } = mask ?? {};
   const side = Math.min(1536, size);
   useEffect(() => {
     const bitmap = new Image();
     bitmap.onload = () => {
       const context = canvas.current?.getContext("2d");
-      context?.drawImage(bitmap, x, y, size, size, 0, 0, side, side);
+      if (!context) return;
+      context.drawImage(bitmap, x, y, size, size, 0, 0, side, side);
+      if (cx && cy && rx && ry) {
+        const scale = side / 1000;
+        context.beginPath();
+        context.ellipse(cx * scale, cy * scale, rx * scale, ry * scale, 0, 0, 2 * Math.PI);
+        context.lineWidth = 6 * scale;
+        context.strokeStyle = "#161331";
+        context.stroke();
+        context.lineWidth = 3 * scale;
+        context.strokeStyle = "#94ffe8";
+        context.stroke();
+      }
     };
     bitmap.src = src;
     return () => { bitmap.onload = null; };
-  }, [src, x, y, size, side]);
+  }, [src, x, y, size, side, cx, cy, rx, ry]);
   return <canvas ref={canvas} role="img" aria-label="표정 참조 영역" width={side} height={side} style={{ opacity }} />;
 }
 
@@ -65,7 +78,7 @@ function Comparison({ job, snapshot, src }: { job: Job; snapshot: Snapshot; src:
       <div className={layered ? "sheet layered" : "sheet"} style={{ width: zoom + "%", height: zoom + "%" }}>
         {src && <img src={src} alt="검수 이미지" />}
         {compare.src && (crop ?
-          <PortraitGuide src={compare.src} crop={crop} opacity={opacityStyle.opacity} /> :
+          <PortraitGuide src={compare.src} crop={crop} opacity={opacityStyle.opacity} mask={layered ? undefined : job.faceMask} /> :
           <img src={compare.src} alt={guide ? "후면용 좌우 반전 참조" : reference ? "참조 이미지" : "비교 이미지"}
             style={{ ...opacityStyle, transform: guide ? "scaleX(-1)" : undefined }} />)}
       </div>
@@ -102,7 +115,17 @@ function History({ projectId, job, reuse }: { projectId: string; job: Job; reuse
       {timings(job) && <div><dt>구간별 시간</dt><dd>{timings(job)}</dd></div>}
       {directionSummary(job) && <div><dt>장면 및 고정 요소</dt><dd className="readable">{directionSummary(job)}</dd></div>}
       {job.mirrorRear && <div><dt>후면 참조</dt><dd>정면 기준본 좌우 반전</dd></div>}
+      {!!job.rearPatches?.length && <div><dt>후면 장비 영역 보존</dt><dd>
+        정면 기준본의 왼쪽·위쪽 위치 및 너비 × 높이
+        {job.rearPatches.map(({ x, y, w, h }, i) => <p key={i}>
+          {i + 1}. ({x / 10}%, {y / 10}%) · {w / 10}% × {h / 10}%
+        </p>)}
+      </dd></div>}
       {job.portraitCrop && <div><dt>표정 참조 영역</dt><dd>왼쪽 {job.portraitCrop.x}px · 위 {job.portraitCrop.y}px · 한 변 {job.portraitCrop.size}px</dd></div>}
+      {job.faceMask && <div><dt>표정만 변경</dt><dd>
+        중심 ({job.faceMask.cx / 10}%, {job.faceMask.cy / 10}%) · 가로 반경 {job.faceMask.rx / 10}% · 세로 반경 {job.faceMask.ry / 10}%
+        <br />반경 80%부터 혼합 · 타원 밖은 참조 영역 유지 (Lanczos3)
+      </dd></div>}
       {job.referenceId && <ReferenceHistory projectId={projectId} id={job.referenceId} />}
       {[
         ["작업 ID", job.id], ["등록", timestamp(job.createdAt)], ["시드", job.seed], ["스타일", "v" + job.version],
@@ -221,6 +244,7 @@ function ReviewDetail({ snapshot, job, close, reuse, changed, derive, move }: Vi
                 onClick={() => void act(async () => derive(await api.derive(projectId, job.id)))}>기준본으로 파생 제작</button> :
               <button type="button" className="outline" disabled={busy}
                 onClick={() => derive()}>검수 지시로 수정본 만들기</button> : null}
+            <LockedDetails job={job} />
             <div className="form-grid">
               {items.map(item => <label key={item} className="flex"><input type="checkbox"
                 checked={input.checklist.includes(item)} onChange={e => setInput({ ...input, checklist: e.target.checked ?

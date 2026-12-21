@@ -27,9 +27,25 @@ export interface Reference {
   width: number;
   height: number;
 }
+/** Center and radii in thousandths of the square portrait crop. */
+export interface FaceMask {
+  cx: number;
+  cy: number;
+  rx: number;
+  ry: number;
+}
+/** Coordinates in thousandths of the original, unflipped reference. */
+export interface RearPatch {
+  x: number;
+  y: number;
+  w: number;
+  h: number;
+}
 export interface Batch {
   portraitCrop?: { x: number; y: number; size: number } | null;
+  faceMask?: FaceMask;
   mirrorRear?: boolean;
+  rearPatches?: RearPatch[];
   batchId: string;
   version: number;
   kind: Kind;

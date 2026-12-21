@@ -1,45 +1,13 @@
 //! Opt-in reference test, isolated from the desktop. No delivery rights are granted.
+mod support;
 use anyhow::{Context, Result, ensure};
 use gameart_engine::Engine;
-use gameart_studio::{Job, ReviewInput};
-use serde_json::{Value, json};
-use std::{
-    fs, thread,
-    time::{Duration, Instant},
-};
+use gameart_studio::ReviewInput;
+use serde_json::json;
+use std::fs;
+use support::generate;
 use uuid::Uuid;
 const CHARACTER: &str = "A small full-body character in the center of a tall page of cream paper, occupying only 75 percent of the frame height. One original adult lighthouse keeper, standing, both boots and top of head fully visible with plenty of empty margin. A friendly face with freckles, short silver hair, moss green knee-length raincoat with a mustard hood, dark trousers, brown boots. One small brass lantern hangs from a belt at the keeper's own left hip. Front-facing, both arms relaxed. Expressive hand-painted gouache game character, simple clean ink outline, muted palette, amber dawn rim light.";
-fn generate(engine: &Engine, pid: &str, mut body: Value) -> Result<Vec<Job>> {
-    body["batchId"] = json!(Uuid::new_v4().to_string());
-    body["mode"] = json!("real");
-    body["version"] = json!(1);
-    body["kind"] = json!("character");
-    body["excluded"] = json!([]);
-    let batch = serde_json::from_value(body)?;
-    let preview = engine.studio.preview(pid, &batch)?;
-    let offset = engine.studio.snapshot(pid)?.jobs.len();
-    engine.enqueue(pid, batch)?;
-    let mut outputs = Vec::new();
-    for (index, combo) in preview.into_iter().enumerate() {
-        let start = Instant::now();
-        while !engine.tick(pid)? {
-            ensure!(
-                start.elapsed() < Duration::from_secs(90),
-                "대기열 확인 필요"
-            );
-            thread::sleep(Duration::from_millis(200));
-        }
-        let job = engine.studio.snapshot(pid)?.jobs[offset + index].clone();
-        ensure!(job.state == "succeeded" && job.prompt == combo.prompt && job.seed == combo.seed);
-        let output = job.output.as_ref().context("원본 없음")?;
-        println!(
-            "{} {} {}ms {} {}",
-            job.id, job.seed, output.elapsed_ms, output.sha256, job.view
-        );
-        outputs.push(job);
-    }
-    Ok(outputs)
-}
 // The fixture uses plain cream paper. This diagnostic measures silhouette
 // framing only; garment and identity checks remain visual.
 fn measure(path: &std::path::Path) -> Result<()> {

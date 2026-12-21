@@ -7,6 +7,7 @@ import { api, type Batch, type Combo, type Job, type Kind, type Project } from "
 import { ArtDirection } from "./ArtDirection";
 import { expressionViews, isPortraitView, isTrashed, rearView, updateReference } from "./plan";
 import { PortraitFrame } from "./PortraitFrame";
+import { RearPatches } from "./RearPatches";
 import { buildBatch, editSamples, kinds, randomSeed, samples, stylePrompt, variantName, variants, type Draft } from "./plan";
 import { ReferencePicker } from "./ReferencePicker";
 import { useImage } from "./useImage";
@@ -55,6 +56,7 @@ export function Workshop({ project, jobs, draft, setDraft, switchKind, busy, rea
   const [file, pick] = useState<File>();
   const reference = useImage(project.id, referenceId, "reference");
   const parent = jobs.find(j => j.id === (draft.revisionOf || draft.parentJobId));
+  const source = jobs.find(j => j.id === draft.parentJobId);
   const editingCharacter = kind === "character" && !!referenceId;
   const portrait = editingCharacter && views.some(isPortraitView);
   const removed = jobs.some(job => (job.id === draft.revisionOf || job.id === draft.parentJobId) && isTrashed(job));
@@ -67,7 +69,14 @@ export function Workshop({ project, jobs, draft, setDraft, switchKind, busy, rea
   const style = stylePrompt(project.style);
   const previous = project.version !== draft.version;
   const real = mode === "real";
-  const patch = (values: Partial<Draft>) => setDraft({ ...draft, ...values });
+  const patch = (values: Partial<Draft>) => {
+    const next = { ...draft, ...values };
+    if (!next.portraitCrop || next.width !== next.height || !next.views.some(isPortraitView)) delete next.faceMask;
+    if (next.mirrorRear === false || !next.views.includes(rearView)) delete next.rearPatches;
+    setDraft(next);
+  };
+  const sideAndRear = variants.character.slice(2, 4).map(([, view]) => view);
+  const fullSize: [number, number] = source ? [source.width, source.height] : [832, 1216];
   const selectViews = (values: string[], size?: [number,number]) => {
     if (size) setCustomSize(false);
     patch({ views: values, excluded: [],
@@ -118,14 +127,15 @@ export function Workshop({ project, jobs, draft, setDraft, switchKind, busy, rea
         </div>
       </section>
       <section>
-        <div className="row">
+        <div className="row turnaround-actions">
           <label>{kind === "character" ? "시점과 표정" : "시간대와 날씨"} <small>복수 선택</small></label>
           {kind === "character" && <div className="flex">
             <button className="text-link" title="기준본의 전신 크기로 정면·왼쪽 측면·후면 선택"
-              onClick={() => selectViews(variants.character.slice(1, 4).map(([, v]) => v),
-                editingCharacter ? parent ? [parent.width, parent.height] : [832, 1216] : undefined)}>
+              onClick={() => selectViews([variants.character[1][1], ...sideAndRear], editingCharacter ? fullSize : undefined)}>
               <ScanFace />3면도 선택
             </button>
+            {editingCharacter && <button className="text-link" title="정면 기준본은 그대로 쓰고 왼쪽 측면과 후면만 생성"
+              onClick={() => selectViews(sideAndRear, fullSize)}>측면·후면만</button>}
             <button className="text-link" title="1024 × 1024 · 미소, 놀람, 찡그림"
               onClick={() => selectViews(expressionViews, [1024, 1024])}>표정 3종</button>
           </div>}
@@ -139,14 +149,19 @@ export function Workshop({ project, jobs, draft, setDraft, switchKind, busy, rea
             </button>;
           })}
         </div>
-        <p>{referenceId ? "모든 변형에 같은 참조 이미지를 사용합니다." : "변형별 문구를 프롬프트에 덧붙여 개별 생성합니다."}</p>
+        <p>{editingCharacter && views.length === 2 && sideAndRear.every(view => views.includes(view))
+          ? "정면은 기준본을 그대로 사용하세요. 왼쪽 측면과 후면만 새로 생성합니다."
+          : referenceId ? "모든 변형에 같은 참조 이미지를 사용합니다." : "변형별 문구를 프롬프트에 덧붙여 개별 생성합니다."}</p>
         {editingCharacter && views.includes(rearView) && <div className="turnaround-note">
           <label className="flex"><input type="checkbox" checked={draft.mirrorRear ?? true}
             onChange={e => patch({ mirrorRear: e.target.checked })} />후면용 정면 참조 좌우 반전</label>
           <p>정면 기준본에서만 켜세요. 왼쪽 허리 장비는 정면에서 화면 오른쪽, 후면에서 화면 왼쪽입니다. 검수에서 위치를 확인하세요.</p>
+          {draft.mirrorRear !== false && reference.src && <RearPatches key={referenceId} src={reference.src}
+            width={width} height={height} patches={draft.rearPatches} change={rearPatches => patch({ rearPatches })} />}
         </div>}
         {portrait && reference.src && <PortraitFrame key={referenceId} src={reference.src} crop={draft.portraitCrop}
-          change={portraitCrop => patch({ portraitCrop })} />}
+          change={portraitCrop => patch({ portraitCrop })} square={width === height} mask={draft.faceMask}
+          setMask={faceMask => patch({ faceMask })} />}
       </section>
       <section className="generation-fields">
         <label>생성 크기

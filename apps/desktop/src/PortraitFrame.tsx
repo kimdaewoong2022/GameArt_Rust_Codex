@@ -1,11 +1,28 @@
 import { useState } from "react";
 import { Focus, RotateCcw } from "lucide-react";
-import type { Batch } from "./api";
+import type { Batch, FaceMask } from "./api";
 import "./portrait.css";
 
 type Crop = NonNullable<Batch["portraitCrop"]>;
 type Size = { w: number; h: number };
 const clamp = (n: number, max: number) => Math.round(Math.max(0, Math.min(max, n)));
+const defaultMask: FaceMask = { cx: 500, cy: 440, rx: 210, ry: 180 };
+
+function MaskControls({ mask, change }: { mask: FaceMask; change: (mask: FaceMask) => void }) {
+  const { cx, cy, rx, ry } = mask;
+  const controls = [
+    ["cx", "얼굴 중심 가로", rx, 1000 - rx], ["cy", "얼굴 중심 세로", ry, 1000 - ry],
+    ["rx", "가로 반경", 30, Math.min(cx, 1000 - cx)], ["ry", "세로 반경", 30, Math.min(cy, 1000 - cy)],
+  ] as const;
+  return <div className="mask-controls">
+    {controls.map(([key, label, min, max]) =>
+      <label key={key}><span>{label} <small>{mask[key] / 10}%</small></span>
+        <input type="range" aria-label={label} min={min} max={max} value={mask[key]}
+          aria-valuetext={mask[key] / 10 + "%"} onChange={e => change({ ...mask, [key]: +e.target.value })} />
+      </label>)}
+    <button type="button" className="text-link" onClick={() => change(defaultMask)}><RotateCcw />타원 초기화</button>
+  </div>;
+}
 
 export function frameAt(bounds: Size, size: number, cx: number, cy: number): Crop {
   const side = clamp(Math.max(64, size), Math.min(bounds.w, bounds.h));
@@ -46,8 +63,9 @@ function estimate(image: HTMLImageElement, bounds: Size) {
   return suggestFrame(bounds, context.getImageData(0, 0, sample.width, sample.height).data, sample.width, sample.height);
 }
 
-export function PortraitFrame({ src, crop, change }: {
+export function PortraitFrame({ src, crop, change, square, mask, setMask }: {
   src: string; crop: Batch["portraitCrop"]; change: (crop: Crop | null) => void;
+  square: boolean; mask?: FaceMask; setMask: (mask?: FaceMask) => void;
 }) {
   const [bounds, setBounds] = useState<Size>();
   const [suggestion, suggest] = useState<Crop | null>(null);
@@ -61,7 +79,7 @@ export function PortraitFrame({ src, crop, change }: {
         <RotateCcw />초기 위치
       </button>}
     </div>
-    <div className="portrait-preview" hidden={!crop}>
+    <div className={mask ? "portrait-preview masking" : "portrait-preview"} hidden={!crop}>
       <div className="portrait-source">
         <img src={src} alt="표정의 참조 영역 선택" onLoad={e => {
           const image = e.currentTarget;
@@ -79,10 +97,23 @@ export function PortraitFrame({ src, crop, change }: {
           width: crop.size * 100 / bounds.w + "%", height: crop.size * 100 / bounds.h + "%" }} />}
       </div>
       {crop && bounds && <>
-        <svg viewBox={[crop.x, crop.y, crop.size, crop.size].join(" ")} role="img" aria-label="모델에 적용할 얼굴 참조">
+        <svg viewBox={[crop.x, crop.y, crop.size, crop.size].join(" ")} role="img" aria-label="모델에 적용할 얼굴 참조"
+          onClick={e => {
+            if (!mask) return;
+            const b = e.currentTarget.getBoundingClientRect();
+            const cx = mask.rx + clamp((e.clientX - b.left) * 1000 / b.width - mask.rx, 1000 - 2 * mask.rx);
+            const cy = mask.ry + clamp((e.clientY - b.top) * 1000 / b.height - mask.ry, 1000 - 2 * mask.ry);
+            setMask({ ...mask, cx, cy });
+          }}>
           <image href={src} width={bounds.w} height={bounds.h} />
+          {mask && <g transform={`translate(${crop.x} ${crop.y}) scale(${crop.size / 1000})`} fill="none">
+            <ellipse {...mask} stroke="#161331" strokeWidth={3} vectorEffect="non-scaling-stroke" />
+            <ellipse {...mask} stroke="#94ffe8" strokeWidth={1.5} vectorEffect="non-scaling-stroke" />
+            <ellipse {...mask} rx={mask.rx * .8} ry={mask.ry * .8} stroke="#3c2f69" strokeDasharray="3 3"
+              strokeWidth={1} vectorEffect="non-scaling-stroke" />
+          </g>}
         </svg>
-        <div>
+        <div className="crop-controls">
           <small className="flex"><Focus />{crop.size} × {crop.size}px</small>
           <label>크기<input type="range" min={64} max={minSide} value={crop.size}
             onChange={e => change(frameAt(bounds, +e.target.value, crop.x + crop.size / 2, crop.y + crop.size / 2))} /></label>
@@ -91,9 +122,16 @@ export function PortraitFrame({ src, crop, change }: {
           <label>세로 위치<input type="range" min={0} max={bounds.h - crop.size} value={crop.y}
             onChange={e => change({ ...crop, y: +e.target.value })} /></label>
         </div>
+        {mask && <MaskControls mask={mask} change={setMask} />}
       </>}
     </div>
-    <p>{crop ? "왼쪽 사진을 눌러 중심을 옮기세요. 머리와 옷깃이 모두 보이는지 확인하세요." :
-      "현재 전체 이미지를 참조합니다. 영역을 지정하면 초상화와 표정에만 적용됩니다."}</p>
+    {crop ? <>
+      <p>왼쪽 원본을 눌러 참조 중심을 옮기세요. 머리와 옷깃이 모두 보이는지 확인하세요.</p>
+      <label className="flex mask-option"><input type="checkbox" checked={!!mask} disabled={!square}
+        onChange={e => setMask(e.target.checked ? defaultMask : undefined)} />표정만 변경</label>
+      <p>{!square ? "생성 크기를 정방형으로 선택하면 얼굴만 바꿀 수 있습니다." : mask
+        ? "얼굴을 눌러 타원을 옮기고 눈썹과 입이 점선 안에 들도록 조절하세요. 점선 안은 생성 결과를 쓰고, 경계에서 부드럽게 연결합니다. 실선 밖은 확대한 기준본을 유지합니다."
+        : "표정이 바뀌어도 얼굴 주변의 의상과 장식을 그대로 유지합니다."}</p>
+    </> : <p>현재 전체 이미지를 참조합니다. 영역을 지정하면 초상화와 표정에만 적용됩니다.</p>}
   </div>;
 }

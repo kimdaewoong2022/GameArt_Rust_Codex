@@ -64,6 +64,30 @@ it.each([
   expect(original.getAttribute("src")).toBe("data:image/png;base64,REFERENCE");
 });
 
+it("shows locked details and face limits in review, then clears the guide lines for overlay", async () => {
+  vi.spyOn(api, "referenceImage").mockResolvedValue("data:image/png;base64,REFERENCE");
+  const context = { drawImage: vi.fn(), beginPath: vi.fn(), ellipse: vi.fn(), stroke: vi.fn() };
+  vi.spyOn(HTMLCanvasElement.prototype, "getContext").mockReturnValue(context as unknown as CanvasRenderingContext2D);
+  vi.stubGlobal("Image", class {
+    onload?: () => void;
+    set src(_value: string) { this.onload?.(); }
+  });
+  snapshot.jobs = [{ ...asset, kind: "character", referenceId: "ref", view: expressionViews[0],
+    portraitCrop: { x: 180, y: 50, size: 400 }, faceMask: { cx: 500, cy: 400, rx: 200, ry: 150 },
+    locks: { weapon: "crescent staff", weaponSide: "right hand" } }];
+  render(<App />);
+  fireEvent.click(await findButton(/이미지 검수/));
+  click(/시드 27 검수/);
+  fireEvent.click(await screen.findByText(/장식·무기·장비 대조/));
+  expect(screen.getByText(/오른손/)).toBeTruthy();
+  await waitFor(() => expect(context.ellipse).toHaveBeenCalledWith(200, 160, 80, 60, 0, 0, 2 * Math.PI));
+  context.ellipse.mockClear();
+  context.drawImage.mockClear();
+  fireEvent.click(screen.getByRole("checkbox", { name: "겹쳐 보기" }));
+  expect(context.drawImage).toHaveBeenCalled();
+  expect(context.ellipse).not.toHaveBeenCalled();
+});
+
 it("requires confirmation on gallery cards, reports blocked deletion, and preserves the original on error", async () => {
   vi.mocked(api.trash).mockRejectedValue("파생 작업에서 사용 중인 기준본입니다.");
   render(<App />);

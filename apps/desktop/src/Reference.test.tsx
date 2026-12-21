@@ -2,7 +2,7 @@ import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { act, cleanup, fireEvent, render, screen } from "@testing-library/react";
 import App from "./App";
 import { api, type Job, type Project, type Reference } from "./api";
-import { editSamples } from "./plan";
+import { editSamples, variants } from "./plan";
 import { Viewer } from "./Viewer";
 
 const project: Project = {
@@ -66,6 +66,19 @@ it("requires consent after preview and sends only a registered reference ID with
   expect(batch).toMatchObject({ referenceId: reference.id, mode: "real", prompt: editSamples.character });
   expect(batch.views).toHaveLength(3);
   expect(JSON.stringify(batch)).not.toContain("YWJj");
+});
+
+it("keeps the front reference and generates only the profile and rear on request", async () => {
+  vi.mocked(api.references).mockResolvedValue([reference]);
+  render(<App />);
+  fireEvent.change(await screen.findByLabelText("프로젝트 참조 이미지"), { target: { value: reference.id } });
+  await screen.findByAltText("선택한 참조 이미지");
+  click("측면·후면만");
+  click("실제 생성");
+  fireEvent.click(await screen.findByRole("button", { name: "2건 참조 편집 요청" }));
+  expect(api.enqueue).toHaveBeenCalledWith(project.id, expect.objectContaining({
+    views: [variants.character[2][1], variants.character[3][1]], mirrorRear: true, referenceId: reference.id,
+  }));
 });
 
 it("discards late image data from an earlier selection", async () => {

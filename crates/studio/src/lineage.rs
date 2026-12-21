@@ -11,6 +11,9 @@ const CHARACTER: &[&str] = &[
     "hair",
     "headwear",
     "outfit",
+    "ornaments",
+    "weapon",
+    "weaponSide",
     "equipment",
     "colors",
     "orientation",
@@ -145,6 +148,13 @@ impl Studio {
         let parent = if let Some(rid) = &batch.reference_id {
             self.checked_reference(conn, pid, rid)?;
             let source = confirmed(conn, rid)?;
+            if !batch.rear_patches.is_empty()
+                && !crate::rear_aspect_fits(source.width, source.height, batch.width, batch.height)
+            {
+                return Err(Error::Invalid(
+                    "후면 보존 영역을 사용하려면 출력 가로세로 비율을 기준본과 3% 이내로 맞추세요.",
+                ));
+            }
             if let Some(crop) = batch.portrait_crop
                 && !crop.fits(source.width, source.height)
             {

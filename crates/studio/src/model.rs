@@ -89,6 +89,58 @@ impl PortraitCrop {
     }
 }
 
+/// Ellipse in thousandths of the cropped portrait, independent of output size.
+#[derive(Clone, Copy, Debug, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
+pub struct FaceMask {
+    pub cx: u32,
+    pub cy: u32,
+    pub rx: u32,
+    pub ry: u32,
+}
+
+impl FaceMask {
+    pub fn valid(self) -> bool {
+        [(self.cx, self.rx), (self.cy, self.ry)]
+            .into_iter()
+            .all(|(center, radius)| {
+                (30..=500).contains(&radius) && (radius..=1000 - radius).contains(&center)
+            })
+    }
+}
+
+pub const MAX_REAR_PATCHES: usize = 6;
+
+/// Rectangle in thousandths of the full front reference before mirroring.
+#[derive(Clone, Copy, Debug, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
+pub struct RearPatch {
+    pub x: u32,
+    pub y: u32,
+    pub w: u32,
+    pub h: u32,
+}
+
+impl RearPatch {
+    pub fn valid(self) -> bool {
+        [(self.x, self.w), (self.y, self.h)]
+            .into_iter()
+            .all(|(start, size)| (10..=1000).contains(&size) && start <= 1000 - size)
+    }
+}
+
+/// Allow up to 3% deviation for rounding to supported output dimensions.
+pub fn rear_aspect_fits(
+    source_width: u32,
+    source_height: u32,
+    out_width: u32,
+    out_height: u32,
+) -> bool {
+    let source = u128::from(source_width) * u128::from(out_height);
+    let target = u128::from(out_width) * u128::from(source_height);
+    source > 0 && source.abs_diff(target) * 100 <= source * 3
+}
+
 pub fn is_portrait_view(view: &str) -> bool {
     matches!(
         view.trim(),
@@ -108,6 +160,8 @@ pub fn is_rear_view(view: &str) -> bool {
 pub struct Batch {
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub mirror_rear: bool,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub rear_patches: Vec<RearPatch>,
     pub batch_id: String,
     pub version: u32,
     pub kind: String,
@@ -118,6 +172,8 @@ pub struct Batch {
     pub views: Vec<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub portrait_crop: Option<PortraitCrop>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub face_mask: Option<FaceMask>,
     pub seeds: Vec<String>,
     pub excluded: Vec<u32>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -209,6 +265,15 @@ pub(super) fn preview_with_feedback(
             "후면 좌우 보정은 참조 이미지가 있는 캐릭터 후면에만 사용하세요.",
         ));
     }
+    if !batch.rear_patches.is_empty()
+        && (!batch.mirror_rear
+            || batch.rear_patches.len() > MAX_REAR_PATCHES
+            || batch.rear_patches.iter().any(|patch| !patch.valid()))
+    {
+        return Err(Error::Invalid(
+            "후면 참조 좌우 반전을 켜고 원본 안에서 보존할 영역을 6개까지 지정하세요.",
+        ));
+    }
     if let Some(crop) = batch.portrait_crop
         && (batch.reference_id.is_none()
             || batch.kind != "character"
@@ -217,6 +282,13 @@ pub(super) fn preview_with_feedback(
     {
         return Err(Error::Invalid(
             "얼굴 참조 영역은 참조 이미지가 있는 캐릭터 초상화와 표정에만 사용하세요.",
+        ));
+    }
+    if let Some(mask) = batch.face_mask
+        && (batch.portrait_crop.is_none() || batch.width != batch.height || !mask.valid())
+    {
+        return Err(Error::Invalid(
+            "얼굴 마스크는 정사각형 출력에서 얼굴·어깨 참조 영역 안에 지정하세요.",
         ));
     }
     let mut result = Vec::with_capacity(count);
@@ -289,8 +361,12 @@ pub struct Progress {
 pub struct Job {
     #[serde(default)]
     pub mirror_rear: bool,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub rear_patches: Vec<RearPatch>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub portrait_crop: Option<PortraitCrop>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub face_mask: Option<FaceMask>,
     pub id: String,
     pub batch_id: String,
     pub version: u32,

@@ -41,7 +41,9 @@ fn batch(mode: &str) -> Batch {
     Batch {
         batch_id: Uuid::new_v4().to_string(),
         portrait_crop: None,
+        face_mask: None,
         mirror_rear: false,
+        rear_patches: vec![],
         version: 1,
         kind: "character".into(),
         mode: mode.into(),
@@ -934,13 +936,19 @@ fn oom_reduction_is_a_new_job_and_keeps_original_settings() {
 }
 
 #[test]
-fn mixed_batch_uses_portrait_crop_only_for_portraits_after_restart_and_oom_reduction() {
+fn mixed_batch_scopes_crop_and_face_mask_to_portraits_after_restart_and_oom_reduction() {
     let (root, studio, pid) = open();
     let reference = import_reference(&studio, &pid);
     let crop = PortraitCrop {
         x: 200,
         y: 64,
         size: 384,
+    };
+    let mask = FaceMask {
+        cx: 480,
+        cy: 460,
+        rx: 185,
+        ry: 210,
     };
     let request = Batch {
         reference_id: Some(reference.id.clone()),
@@ -949,8 +957,15 @@ fn mixed_batch_uses_portrait_crop_only_for_portraits_after_restart_and_oom_reduc
             "Head and shoulders portrait with a gentle smile.".into(),
         ],
         portrait_crop: Some(crop),
+        face_mask: Some(mask),
         ..batch("real")
     };
+    let mut legacy = serde_json::to_value(&request).unwrap();
+    let saved = legacy.as_object_mut().unwrap().remove("faceMask").unwrap();
+    assert_eq!(saved, serde_json::to_value(mask).unwrap());
+    let previous: Batch = serde_json::from_value(legacy.clone()).unwrap();
+    assert!(previous.face_mask.is_none());
+    assert_eq!(serde_json::to_value(previous).unwrap(), legacy);
     let plan = studio.preview(&pid, &request).unwrap();
     studio.enqueue_batch(&pid, request).unwrap();
     drop(studio);
@@ -959,12 +974,21 @@ fn mixed_batch_uses_portrait_crop_only_for_portraits_after_restart_and_oom_reduc
         let j = claim(&studio, &pid);
         assert_eq!(j.prompt, combo.prompt);
         assert_eq!(j.portrait_crop, expected_crop);
+        assert_eq!(j.face_mask, expected_crop.map(|_| mask));
         studio.fail(&pid, &j.id, "GPU_OOM", false).unwrap();
+        if j.face_mask.is_some() {
+            assert!(studio.reduced_job(&pid, &j.id, 768, 512).is_err());
+        }
         let reduced = studio.reduced_job(&pid, &j.id, 768, 768).unwrap();
         assert_eq!(reduced.reference_id.as_deref(), Some(reference.id.as_str()));
         assert_eq!(reduced.prompt, j.prompt);
         assert_eq!(reduced.portrait_crop, expected_crop);
+        assert_eq!(reduced.face_mask, j.face_mask);
         assert_eq!(reduced.view, j.view);
+        if j.face_mask.is_some() {
+            studio.retry_job(&pid, &j.id).unwrap();
+            assert_eq!(claim(&studio, &pid).face_mask, Some(mask));
+        }
     }
 }
 

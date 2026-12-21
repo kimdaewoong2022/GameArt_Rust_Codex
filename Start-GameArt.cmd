@@ -1,7 +1,8 @@
 @echo off
 setlocal
 cd /d "%~dp0"
-set "APP=target\desktop-03\release\gameart.exe"
+set "APP=target\desktop-04\release\gameart.exe"
+if not exist "%APP%" set "APP=target\desktop-03\release\gameart.exe"
 if not exist "%APP%" set "APP=target\desktop\release\gameart.exe"
 if not exist "%APP%" set "APP=target\release\gameart.exe"
 if not exist "%APP%" (
