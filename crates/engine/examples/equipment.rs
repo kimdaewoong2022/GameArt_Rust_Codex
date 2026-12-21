@@ -7,7 +7,12 @@ use support::generate;
 use uuid::Uuid;
 
 const BASE: &str = "A single original adult fantasy adventurer in a neutral standing pose facing straight towards the viewer. Show the entire body centered on a plain ivory paper background, from the top of the head to both boots, including all equipment with generous empty margins on every side. Detailed stylized painted game character art, fine dark ink outlines, clean flat colors with soft shading.";
-const CASES: [(&str, &str, &str); 15] = [
+const CASES: [(&str, &str, &str); 16] = [
+    (
+        "outfitter",
+        "28432",
+        "An adult desert outfitter with curly black hair, short cream jacket and dark grey trousers. Two matching bright blue leather pouches with prominent square golden clasps hang from his belt, one at each hip. Both hands are empty, held away from the belt.",
+    ),
     (
         "sunkeeper",
         "28430",

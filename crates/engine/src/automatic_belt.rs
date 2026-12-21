@@ -110,6 +110,29 @@ impl Belt {
         patch.valid().then_some(patch)
     }
 
+    // Compare warm metal highlights inside the two coloured pouches.
+    // Their positions can differ by a few pixels after a view change.
+    pub fn gold_pair(self, im: &RgbImage, top: u32, height: u32) -> bool {
+        let (Some(left), Some(right)) = (self.left, self.right) else {
+            return false;
+        };
+        [left, right].into_iter().all(|spot| {
+            let Some([x, y, last, bottom]) = spot.bounds else {
+                return false;
+            };
+            let mut gold = 0;
+            for v in (y + 2) * 3..bottom.saturating_sub(1) * 3 {
+                for u in (x + 1) * 3..last * 3 {
+                    let [r, g, b] = im.get_pixel(im.width() * u / 600, top + height * v / 600).0;
+                    if r > 135 && g > 105 && r >= g && r - g < 60 && g.saturating_sub(b) > 40 {
+                        gold += 1;
+                    }
+                }
+            }
+            gold >= 20
+        })
+    }
+
     pub fn prompt(self) -> String {
         let placement = match (self.left.is_some(), self.right.is_some()) {
             (true, true) => "two belt attachments, one on each hip",
@@ -217,7 +240,19 @@ pub(super) fn detect(im: &RgbImage, top: u32, height: u32) -> Option<Belt> {
         .into_iter()
         .zip(["blue", "orange", "red"])
         .filter_map(|([l, r, other], color)| {
-            if other.area * 3 > l.area + r.area || !(120..=900).contains(&l.area.max(r.area)) {
+            // Matching spots reinforce one another. A single weak spot
+            // still needs 120 samples to count as a belt accessory.
+            let min_area = if l.observed().is_some()
+                && r.observed().is_some()
+                // Outer red slivers often belong to fingertips below cuffs.
+                && l.dx <= 36*l.area && r.dx <= 36*r.area
+                && Spot::consistent(Some(l), Some(r), false)
+            {
+                100
+            } else {
+                120
+            };
+            if other.area * 3 > l.area + r.area || !(min_area..=900).contains(&l.area.max(r.area)) {
                 return None;
             }
             Some(Belt {
@@ -228,6 +263,63 @@ pub(super) fn detect(im: &RgbImage, top: u32, height: u32) -> Option<Belt> {
         });
     let item = hits.next()?;
     hits.next().is_none().then_some(item)
+}
+
+#[test]
+fn clasp_loss_is_visible_even_if_pouch_geometry_matches() {
+    let sample = |missing: bool| {
+        RgbImage::from_fn(200, 201, |x, y| {
+            let x = if x >= 100 { x } else { 200 - x };
+            if (120..124).contains(&x) && (92..96).contains(&y) && !missing {
+                image::Rgb([207, 166, 69])
+            } else if (113..133).contains(&x) && (85..108).contains(&y) {
+                image::Rgb([24, 63, 176])
+            } else {
+                image::Rgb([240; 3])
+            }
+        })
+    };
+    let original = sample(false);
+    let belt = detect(&original, 0, 200).unwrap();
+    assert!(belt.gold_pair(&original, 0, 200));
+    let mut lost = sample(true);
+    for y in 92..96 {
+        for x in 120..124 {
+            lost.put_pixel(x, y, *original.get_pixel(x, y));
+        }
+    }
+    let actual = detect(&lost, 0, 200).unwrap();
+    assert!(belt.matches(Some(actual), false));
+    assert!(!actual.gold_pair(&lost, 0, 200));
+}
+
+#[test]
+fn small_spots_require_a_matching_pair_at_the_same_height() {
+    let image = |second: u32| {
+        RgbImage::from_fn(200, 201, |x, y| {
+            if (70..80).contains(&x) && (86..97).contains(&y)
+                || (120..130).contains(&x) && (second..second + 11).contains(&y)
+            {
+                image::Rgb([210, 110, 24])
+            } else {
+                image::Rgb([248; 3])
+            }
+        })
+    };
+    assert!(detect(&image(170), 0, 200).is_none());
+    assert!(detect(&image(105), 0, 200).is_none());
+    let pair = detect(&image(86), 0, 200).unwrap();
+    assert_eq!(pair.color, "orange");
+    assert!(pair.left.is_some() && pair.right.is_some());
+    let mut fingers = image(86);
+    for y in 100..111 {
+        for x in 140..150 {
+            for u in [x, 200 - x] {
+                fingers.put_pixel(u, y, image::Rgb([158, 89, 75]));
+            }
+        }
+    }
+    assert_eq!(detect(&fingers, 0, 200), Some(pair));
 }
 
 #[test]

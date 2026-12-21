@@ -130,8 +130,14 @@ pub(crate) fn assess(
             return Ok(Some("머리끈 색상 또는 위치 확인 필요"));
         }
         if !profile && let Some(expected) = belt::detect(&im, top, height) {
-            if !expected.matches(belt::detect(&out, y, len), j.mirror_rear) {
+            let actual = belt::detect(&out, y, len);
+            if !expected.matches(actual, j.mirror_rear) {
                 return Ok(Some("허리 장비 색상·개수·방향 확인 필요"));
+            }
+            if expected.gold_pair(&im, top, height)
+                && !actual.is_some_and(|pair| pair.gold_pair(&out, y, len))
+            {
+                return Ok(Some("양쪽 허리 장비의 금색 잠금장치 확인 필요"));
             }
             let mut cases = belt::thigh_cases(&im, top, height);
             if expected.opposite_case(cases).is_some() {
