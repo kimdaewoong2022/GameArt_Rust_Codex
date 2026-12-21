@@ -7,7 +7,12 @@ use support::generate;
 use uuid::Uuid;
 
 const BASE: &str = "A single original adult fantasy adventurer in a neutral standing pose facing straight towards the viewer. Show the entire body centered on a plain ivory paper background, from the top of the head to both boots, including all equipment with generous empty margins on every side. Detailed stylized painted game character art, fine dark ink outlines, clean flat colors with soft shading.";
-const CASES: [(&str, &str, &str); 5] = [
+const CASES: [(&str, &str, &str); 6] = [
+    (
+        "pilot",
+        "28422",
+        "An adult airship pilot with short black hair. A pair of large round aviation goggles with reflective silver opaque lenses and dark rims completely cover her eyes. Her neutral mouth is visible. She wears a dark brown flying jacket with a white fur collar, charcoal trousers, leather boots and a plain belt. Both hands empty.",
+    ),
     (
         "courier",
         "28417",

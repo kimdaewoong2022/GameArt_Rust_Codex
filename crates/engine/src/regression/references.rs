@@ -415,3 +415,34 @@ fn automatic_axe_and_belt_keep_both_locks_on_every_full_body_job() {
         assert_eq!(j.rear_patches.len(), usize::from(i == 2));
     }
 }
+
+#[test]
+fn automatic_plain_front_never_requests_a_weapon() {
+    let folder = tempfile::tempdir().unwrap();
+    let (engine, pid, _) = project(folder.path());
+    let db = &engine.studio;
+    let im = image::RgbImage::from_fn(416, 608, |x, y| {
+        if (160..256).contains(&x) && (30..578).contains(&y) {
+            Rgb([80, 80, 80])
+        } else {
+            Rgb([247, 247, 247])
+        }
+    });
+    let src = import_reference(
+        db,
+        &pid,
+        "plain.png",
+        &fixture(im.into(), ImageFormat::Png),
+        true,
+    )
+    .unwrap();
+    db.enqueue_character_set(&pid, automatic::plan(db, &pid, &src.id, 1, 8302).unwrap())
+        .unwrap();
+    let jobs = db.snapshot(&pid).unwrap().jobs;
+    assert_eq!(jobs.len(), 6);
+    assert!(
+        jobs[..3]
+            .iter()
+            .all(|j| !j.prompt.to_lowercase().contains("weapon"))
+    );
+}

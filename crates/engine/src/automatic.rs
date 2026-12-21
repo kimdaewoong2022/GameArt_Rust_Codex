@@ -5,6 +5,8 @@ use serde_json::json;
 use uuid::Uuid;
 #[path = "automatic_belt.rs"]
 mod belt;
+#[path = "automatic_eyewear.rs"]
+mod eyewear;
 #[path = "automatic_front.rs"]
 mod front;
 
@@ -296,13 +298,23 @@ pub fn plan(studio: &Studio, pid: &str, rid: &str, version: u32, seed: u64) -> R
     let x = cx.saturating_sub(size / 2).min(w - size);
     let y = top.saturating_sub(size / 12).min(h - size);
     let rgb = im.get_pixel(cx, top + height / 3);
-    let prompt = format!(
-        "Preserve the character's exact clothing, neckline, trim, silhouette and gear. Match the chest color #{:02x}{:02x}{:02x}. Keep every weapon and accessory attached to the same anatomical side.",
-        rgb[0], rgb[1], rgb[2]
-    );
-
     let gear = props(&im)?;
     let low = lowered(&im, top, height).map(|v| v.patch);
+    let waist = belt::detect(&im, top, height);
+    // Mentioning a weapon on an unarmed reference can add a sword.
+    let prompt = if gear.is_empty()
+        && low.is_none()
+        && waist.is_none()
+        && !inherited.contains_key("weapon")
+        && !inherited.contains_key("weaponSide")
+    {
+        "Preserve the exact character, outfit, trim and silhouette. Keep both hands and every visible detail as shown in the reference.".to_owned()
+    } else {
+        format!(
+            "Preserve the character's exact clothing, neckline, trim, silhouette and gear. Match the chest color #{:02x}{:02x}{:02x}. Keep every weapon and accessory attached to the same anatomical side.",
+            rgb[0], rgb[1], rgb[2]
+        )
+    };
     let mut batches = Vec::new();
     for face in [false, true] {
         let mut lower_axe = false;
@@ -320,6 +332,14 @@ pub fn plan(studio: &Studio, pid: &str, rid: &str, version: u32, seed: u64) -> R
         if face {
             b["portraitCrop"] = json!({"x":x,"y":y,"size":size});
             b["faceMask"] = json!({"cx":500,"cy":390,"rx":175,"ry":188});
+            if let Some(mask) =
+                eyewear::mouth_mask(&im, gameart_studio::PortraitCrop { x, y, size })
+            {
+                b["faceMask"] = json!(mask);
+                b["prompt"] = json!(
+                    "Keep the opaque goggles and the exact framing. Express the emotion with the mouth and cheeks only."
+                );
+            }
         } else if let [prop] = gear.as_slice() {
             if !inherited.contains_key("weapon") && !inherited.contains_key("weaponSide") {
                 b["locks"] = json!({"weapon":"one tall staff with the exact same head and shaft","weaponSide":if prop.x<500 {"right hand"} else {"left hand"}});
@@ -352,7 +372,7 @@ pub fn plan(studio: &Studio, pid: &str, rid: &str, version: u32, seed: u64) -> R
         if !face
             && !inherited.contains_key("equipment")
             && !inherited.contains_key("orientation")
-            && let Some(item) = belt::detect(&im, top, height)
+            && let Some(item) = waist
         {
             b["locks"]["equipment"] = json!(item.prompt());
             if gear.is_empty()
