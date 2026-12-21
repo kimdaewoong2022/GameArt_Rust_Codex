@@ -87,6 +87,7 @@ fn main() -> Result<()> {
         let mut results = Vec::new();
         let mut passed = 0;
         let mut retries = 0;
+        let mut retry_seeds = std::collections::HashSet::new();
         for first in originals {
             let mut children = jobs
                 .iter()
@@ -107,6 +108,13 @@ fn main() -> Result<()> {
                 first.id
             );
             let selected = retry.unwrap_or(first);
+            if retry.is_some() {
+                let next = selected.seed.parse::<u64>()?;
+                ensure!(
+                    next != seed && retry_seeds.insert(next),
+                    "reused retry seed {next}"
+                );
+            }
             ensure!(
                 selected.view == first.view && selected.reference_id == first.reference_id,
                 "retry changed view or reference"

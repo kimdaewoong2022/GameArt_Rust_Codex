@@ -141,18 +141,24 @@ pub fn rear_aspect_fits(
     source > 0 && source.abs_diff(target) * 100 <= source * 3
 }
 
+// This order also defines the stable retry offset, including when equipment
+// causes the planner to split the three full-body views into separate batches.
+pub const CHARACTER_VIEWS: [&str; 6] = [
+    "Full-body front view, facing the viewer.",
+    "Full-body profile showing the character's own left side.",
+    "Full-body rear view, facing away from the viewer.",
+    "Head and shoulders portrait with a gentle smile.",
+    "Head and shoulders portrait with a surprised expression.",
+    "Head and shoulders portrait with a serious frown.",
+];
+
 pub fn is_portrait_view(view: &str) -> bool {
-    matches!(
-        view.trim(),
-        "Head and shoulders portrait, a neutral expression."
-            | "Head and shoulders portrait with a gentle smile."
-            | "Head and shoulders portrait with a surprised expression."
-            | "Head and shoulders portrait with a serious frown."
-    )
+    view.trim() == "Head and shoulders portrait, a neutral expression."
+        || CHARACTER_VIEWS[3..].contains(&view.trim())
 }
 
 pub fn is_rear_view(view: &str) -> bool {
-    view.trim() == "Full-body rear view, facing away from the viewer."
+    view.trim() == CHARACTER_VIEWS[2]
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]

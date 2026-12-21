@@ -29,6 +29,7 @@ struct Report {
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct Shot {
+    seed: String,
     original: String,
     #[serde(rename = "final")]
     selected: String,
@@ -117,6 +118,8 @@ fn render(root: &Path, run: Run) -> Result<String> {
             )?;
             if original != selected {
                 retries += 1;
+                let retry_seed = shot.seed.parse::<u64>()?;
+                write!(cards, "<small>재생성 시드 {retry_seed}</small>")?;
                 let path = format!("{base}/originals/{original}.png");
                 ensure!(root.join(&path).is_file(), "missing original {original}");
                 write!(
@@ -198,6 +201,7 @@ fn page_orders_views_escapes_notes_and_rejects_changed_results() -> Result<()> {
         fs::write(originals.join(format!("{original}.png")), b"before")?;
         fs::write(originals.join(format!("{selected}.png")), view.as_bytes())?;
         shots.push(json!({
+            "seed":if view=="profile" {"1".into()}else{u64::MAX.to_string()},
             "view":view,"original":original.to_string(),"final":selected.to_string(),
             "sha256":format!("{:x}",Sha256::digest(view.as_bytes())),
             "firstCheck":"<bad>","quality":if view=="profile" {"수동 검수 필요 · <script>"}else{"기초 검사 통과"}
@@ -217,6 +221,7 @@ fn page_orders_views_escapes_notes_and_rejects_changed_results() -> Result<()> {
         }],
     };
     let page = render(root.path(), run())?;
+    assert_eq!(page.matches("재생성 시드 1</small>").count(), 1);
     assert!(page.contains("기준본 1 / 2 · 기초 검사 통과 5장 · 수동 검수 1장 · 재생성 1회"));
     assert!(page.find("정면").unwrap() < page.find("측면").unwrap());
     assert!(page.contains("&lt;script&gt;") && page.contains("&lt;bad&gt;"));

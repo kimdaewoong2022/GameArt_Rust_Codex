@@ -1,5 +1,20 @@
 use rusqlite::{Connection, OptionalExtension, Row, TransactionBehavior::Immediate, params};
 
+fn retry_seed(seed: u64, view: &str) -> u64 {
+    let offset = crate::CHARACTER_VIEWS
+        .iter()
+        .position(|v| *v == view.trim())
+        .unwrap_or(0);
+    seed.wrapping_add(1 + offset as u64)
+}
+
+#[test]
+fn retry_seeds_are_distinct_even_at_the_seed_limit() {
+    let seeds = crate::CHARACTER_VIEWS.map(|v| retry_seed(u64::MAX, v));
+    assert_eq!(seeds, [0, 1, 2, 3, 4, 5]);
+    assert_eq!(retry_seed(30, "custom"), 31);
+}
+
 use crate::{
     Batch, Combo, Error, Job, Output, Result, Snapshot, Studio, check_file, id,
     model::preview_with_feedback, now, project,
@@ -290,13 +305,8 @@ impl Studio {
                 let mut batch: Batch = serde_json::from_str(&raw)?;
                 let bid = id();
                 batch.batch_id = bid.clone();
-                batch.seeds = vec![
-                    j.seed
-                        .parse::<u64>()
-                        .map_err(|_| Error::State)?
-                        .wrapping_add(1)
-                        .to_string(),
-                ];
+                let seed = j.seed.parse::<u64>().map_err(|_| Error::State)?;
+                batch.seeds = vec![retry_seed(seed, &j.view).to_string()];
                 batch.views = vec![j.view];
                 batch.excluded.clear();
                 batch.mirror_rear = j.mirror_rear;

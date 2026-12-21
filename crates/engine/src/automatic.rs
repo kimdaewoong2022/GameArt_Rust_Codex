@@ -444,14 +444,7 @@ pub fn plan(studio: &Studio, pid: &str, rid: &str, version: u32, seed: u64) -> R
         let mut lower_axe = false;
         let mut hair_rear = None;
         let mut pouch = None;
-        let views = [
-            "Full-body front view, facing the viewer.",
-            "Full-body profile showing the character's own left side.",
-            "Full-body rear view, facing away from the viewer.",
-            "Head and shoulders portrait with a gentle smile.",
-            "Head and shoulders portrait with a surprised expression.",
-            "Head and shoulders portrait with a serious frown.",
-        ];
+        let views = gameart_studio::CHARACTER_VIEWS;
         let (ow, oh) = if face { (1024, 1024) } else { (832, 1216) };
         let mut b = json!({"batchId":Uuid::new_v4().to_string(),"version":version,"kind":"character","mode":"real","excluded":[],"width":ow,"height":oh,"views":if face {&views[3..]}else{&views[..3]},"seeds":[seed.to_string()],"referenceId":rid,"mirrorRear":!face,"prompt":if face {"Keep this exact framing and change only the expression."}else{&prompt}});
         if face {
