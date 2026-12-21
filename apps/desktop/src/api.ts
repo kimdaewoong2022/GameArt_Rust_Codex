@@ -203,6 +203,8 @@ export const api = {
     invoke<string>("reference_image", { projectId, referenceId }),
   preview: (projectId: string, batch: Batch) => invoke<Combo[]>("preview_batch", { projectId, batch }),
   enqueue: (projectId: string, batch: Batch) => invoke<Snapshot>("enqueue_batch", { projectId, batch }),
+  automatic: (projectId: string, referenceId: string, version: number, seed: string) =>
+    invoke<Snapshot>("automatic_character", { projectId, referenceId, version, seed }),
   pause: (projectId: string, paused: boolean) => invoke<Snapshot>("pause_queue", { projectId, paused }),
   cancel: (projectId: string, jobId: string) => invoke<Snapshot>("cancel_job", { projectId, jobId }),
   resolve: (projectId: string, jobId: string, action: "retry_check" | "abandon", actor: string, reason: string) =>

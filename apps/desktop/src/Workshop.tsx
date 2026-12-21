@@ -24,6 +24,7 @@ interface WorkshopProps {
   busy: boolean;
   settings: () => void;
   onSubmit: (batch: Batch) => void;
+  onAutomatic?: (referenceId: string, seed: string) => void;
 }
 
 const presets = [
@@ -51,7 +52,7 @@ function usePreview(projectId: string, draft: Draft, blocked: string) {
   return { batch, message: result.error, combos: result.combos };
 }
 
-export function Workshop({ project, jobs, draft, setDraft, switchKind, busy, ready, paused, settings, onSubmit }: WorkshopProps) {
+export function Workshop({ project, jobs, draft, setDraft, switchKind, busy, ready, paused, settings, onSubmit, onAutomatic }: WorkshopProps) {
   const { kind, width, height, views, seed, prompt, count, excluded, mode, referenceId } = draft;
   const [file, pick] = useState<File>();
   const reference = useImage(project.id, referenceId, "reference");
@@ -97,6 +98,11 @@ export function Workshop({ project, jobs, draft, setDraft, switchKind, busy, rea
       <ReferencePicker projectId={project.id} selected={referenceId} image={reference} file={file} pick={pick}
         onSelect={ref => setDraft(updateReference(draft, parent, jobs.find(j => j.id === ref?.parentJobId), ref))} />
       <ArtDirection draft={draft} parent={parent} patch={patch} />
+      {editingCharacter && referenceId && onAutomatic && !draft.revisionOf && <section>
+        <button className="outline full" disabled={!real || !ready || !reference.src || !!file || removed || !/^\d{1,20}$/.test(seed)}
+          onClick={() => onAutomatic(referenceId, seed)}><Sparkles />기준본 자동 제작 · 6장</button>
+        <p>실제 생성에서 단색 배경의 정면 전신을 분석합니다. 현재 기준본과 시작 시드로 3면도와 표정 3종을 등록합니다. 수동 편집 문구와 영역 설정은 적용하지 않습니다.</p>
+      </section>}
       <section>
         <div className="row">
           <label htmlFor="prompt">{referenceId ? "편집 프롬프트" : "프롬프트"} <small>영문 권장</small></label>

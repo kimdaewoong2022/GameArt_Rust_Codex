@@ -85,6 +85,29 @@ async fn reference_image(
     .await
 }
 #[tauri::command]
+async fn automatic_character(
+    state: App<'_>,
+    project_id: String,
+    reference_id: String,
+    version: u32,
+    seed: String,
+) -> Reply<Snapshot> {
+    blocking(state, move |e| {
+        let batches = gameart_engine::automatic::plan(
+            &e.studio,
+            &project_id,
+            &reference_id,
+            version,
+            seed.parse()?,
+        )?;
+        for batch in batches {
+            e.enqueue(&project_id, batch)?;
+        }
+        Ok(e.studio.snapshot(&project_id)?)
+    })
+    .await
+}
+#[tauri::command]
 async fn enqueue_batch(state: App<'_>, project_id: String, batch: Batch) -> Reply<Snapshot> {
     blocking(state, move |e| {
         e.enqueue(&project_id, batch)?;
@@ -358,6 +381,7 @@ fn desktop() -> tauri::Builder<tauri::Wry> {
         import_reference,
         reference_image,
         enqueue_batch,
+        automatic_character,
         pause_queue,
         cancel_job,
         retry_job,

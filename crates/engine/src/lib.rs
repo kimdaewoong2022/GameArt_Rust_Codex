@@ -1,4 +1,5 @@
 //! Blocking I/O lives on the dedicated queue worker and Tauri blocking pool.
+pub mod automatic;
 mod comfy;
 mod delivery;
 pub use delivery::{Delivery, Item, deliver};

@@ -234,7 +234,11 @@ export default function App() {
             otherDraft.current = draft; setDraft(next);
           }}
           ready={draft.referenceId ? !!diagnosis?.editReady : !!diagnosis?.ready} paused={snapshot.paused}
-          busy={busy} settings={() => navigate("settings")} onSubmit={submit} />}
+          busy={busy} settings={() => navigate("settings")} onSubmit={submit}
+          onAutomatic={(id, seed) => transact(async () => {
+            setSnapshot(await api.automatic(project!.id, id, project!.version, seed));
+            navigate("queue");
+          })} />}
         {page === "queue" && <Queue {...results} busy={busy} reuse={reuse}
           perform={request => void transact(async () => setSnapshot(await request()))} />}
         {page === "gallery" && <Gallery key={project.id} {...results} move={move} />}
