@@ -35,7 +35,25 @@ fn main() -> Result<()> {
         )?;
         println!("PROJECT {pid}");
         engine.enqueue_character_set(&pid, &source.id, 1, 8302)?;
-        while engine.tick(&pid)? {}
+        let mut last_progress = std::time::Instant::now();
+        loop {
+            if engine.tick(&pid)? {
+                last_progress = std::time::Instant::now();
+                continue;
+            }
+            let snapshot = db.snapshot(&pid)?;
+            ensure!(!snapshot.paused, "queue paused in {pid}");
+            if !snapshot.jobs.iter().any(|job| job.state == "queued")
+                && db.pending_check(&pid)?.is_none()
+            {
+                break;
+            }
+            ensure!(
+                last_progress.elapsed().as_secs() < 90,
+                "GPU or worker unavailable in {pid}"
+            );
+            std::thread::sleep(std::time::Duration::from_millis(250));
+        }
         let jobs = db.snapshot(&pid)?.jobs;
         ensure!(jobs.len() >= 6);
         for j in jobs {

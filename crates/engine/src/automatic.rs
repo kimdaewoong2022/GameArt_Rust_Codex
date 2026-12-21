@@ -360,6 +360,16 @@ pub fn plan(studio: &Studio, pid: &str, rid: &str, version: u32, seed: u64) -> R
                 && gameart_studio::rear_aspect_fits(w, h, ow, oh)
                 && let Some(patch) = item.patch(top, height, h)
             {
+                let mut front_side: Batch = serde_json::from_value(b.clone())?;
+                front_side.batch_id = Uuid::new_v4().to_string();
+                front_side.views.truncate(2);
+                front_side.mirror_rear = false;
+                studio.preview(pid, &front_side)?;
+                batches.push(front_side);
+                let (prompt, equipment) = item.rear_prompt();
+                b["views"] = json!([views[2]]);
+                b["prompt"] = json!(prompt);
+                b["locks"]["equipment"] = json!(equipment);
                 b["rearPatches"] = json!([patch]);
             }
         }

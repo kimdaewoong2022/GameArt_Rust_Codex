@@ -339,3 +339,40 @@ fn upload_mismatch_never_falls_back_to_text_or_submits_a_prompt() {
     assert!(!unknown);
     server.join().unwrap();
 }
+
+#[test]
+fn automatic_single_pouch_keeps_rear_instructions_out_of_other_five_jobs() {
+    for left in [true, false] {
+        let folder = tempfile::tempdir().unwrap();
+        let (engine, pid, _) = project(folder.path());
+        let db = &engine.studio;
+        let im = image::RgbImage::from_fn(416, 608, |x, y| {
+            let u = if left { x } else { 415 - x };
+            if (240..282).contains(&u) && (290..347).contains(&y) {
+                Rgb([190, 25, 35])
+            } else if (155..261).contains(&x) && (30..578).contains(&y) {
+                Rgb([55, 55, 55])
+            } else {
+                Rgb([249, 249, 249])
+            }
+        });
+        let data = fixture(im.into(), ImageFormat::Png);
+        let src = import_reference(db, &pid, "belt.png", &data, true).unwrap();
+        let batches = automatic::plan(db, &pid, &src.id, 1, 15).unwrap();
+        db.enqueue_character_set(&pid, batches).unwrap();
+        let jobs = db.snapshot(&pid).unwrap().jobs;
+        assert_eq!(jobs.len(), 6);
+        for (i, job) in jobs.iter().enumerate() {
+            assert_eq!(job.mirror_rear, i == 2);
+            assert_eq!(job.prompt.contains("plain fabric"), i == 2);
+            assert_eq!(job.rear_patches.len(), usize::from(i == 2));
+            assert_eq!(job.face_mask.is_some(), i >= 3);
+        }
+        assert_eq!(jobs[2].rear_patches[0].x > 500, left);
+        assert!(
+            jobs[2]
+                .prompt
+                .contains(if left { "LEFT edge" } else { "RIGHT edge" })
+        );
+    }
+}

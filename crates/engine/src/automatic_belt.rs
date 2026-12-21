@@ -54,6 +54,10 @@ impl Belt {
         let radius = cx.saturating_sub(x).min(last.saturating_sub(cx)) + 1;
         let x = x.max(cx.saturating_sub(radius));
         let last = last.min(cx + radius);
+        let cy = (spot.y + spot.area / 2) / spot.area;
+        let half = cy.saturating_sub(y).min(bottom.saturating_sub(cy)) + 2;
+        let y = y.max(cy.saturating_sub(half));
+        let bottom = bottom.min(cy + half);
         let (w, h) = (last - x + 1, bottom - y + 1);
         if !(12..=32).contains(&w) || !(14..=36).contains(&h) || spot.area * 2 < w * h {
             return None;
@@ -79,6 +83,22 @@ impl Belt {
         )
     }
 
+    // Only used when a single compact attachment is protected by a patch.
+    pub fn rear_prompt(self) -> (String, String) {
+        let (edge, hip) = if self.left.is_some() {
+            ("LEFT", "left")
+        } else {
+            ("RIGHT", "right")
+        };
+        (
+            format!(
+                "Same full figure from behind. Exactly one {} pouch beside the hand at the {edge} edge of the waist. The other side is plain fabric.",
+                self.color
+            ),
+            format!("single {} pouch at {hip} hip", self.color),
+        )
+    }
+
     pub fn matches(self, actual: Option<Self>, rear: bool) -> bool {
         let expected = if rear {
             Self {
@@ -100,6 +120,8 @@ impl Belt {
 fn pigment([r, g, b]: [u8; 3]) -> Option<usize> {
     if b > 105 && b.saturating_sub(r) > 65 && b.saturating_sub(g) > 40 {
         Some(0)
+    } else if r > 85 && r.saturating_sub(g) > 52 && r.saturating_sub(b) > 44 && g.abs_diff(b) < 30 {
+        Some(2)
     } else if r > 115 && r.saturating_sub(g) > 64 && r.saturating_sub(b) > 60 {
         if g.saturating_sub(b) > 35 {
             Some(1)
@@ -115,10 +137,17 @@ pub(super) fn detect(im: &RgbImage, top: u32, height: u32) -> Option<Belt> {
     // Fixed sampling cost regardless of input resolution. Reject a shirt,
     // trousers or belt spanning the centre in the same colour.
     let mut counts = [[Spot::default(); 3]; 3];
+    let sample =
+        |x: u32, y: u32| pigment(im.get_pixel(im.width() * x / 200, top + height * y / 200).0);
     for y in 58..138 {
         for x in 43..157 {
-            let p = im.get_pixel(im.width() * x / 200, top + height * y / 200);
-            if let Some(c) = pigment(p.0) {
+            if let Some(c) = sample(x, y) {
+                // Fingertips and thin seams should not expand a pouch rectangle.
+                let neighbours =
+                    (y - 1..=y + 1).flat_map(|v| (x - 1..=x + 1).map(move |u| sample(u, v)));
+                if neighbours.filter(|value| *value == Some(c)).count() < 5 {
+                    continue;
+                }
                 let region = if !(82..121).contains(&y) || (90..110).contains(&x) {
                     2
                 } else if x >= 110 {
@@ -153,6 +182,31 @@ pub(super) fn detect(im: &RgbImage, top: u32, height: u32) -> Option<Belt> {
 }
 
 #[test]
+fn dark_red_duplicate_and_remote_highlights() {
+    let mut im = RgbImage::from_pixel(200, 200, image::Rgb([244; 3]));
+    let red = image::Rgb([102, 25, 38]);
+    for y in 83..101 {
+        for x in 67..85 {
+            im.put_pixel(x, y, red);
+        }
+    }
+    for y in 113..116 {
+        for x in 70..74 {
+            im.put_pixel(x, y, red);
+        }
+    }
+    let one = detect(&im, 0, 199).unwrap();
+    let patch = one.patch(0, 199, 200).unwrap();
+    assert!(patch.y + patch.h < 560);
+    for y in 87..110 {
+        for x in 124..132 {
+            im.put_pixel(x, y, red);
+        }
+    }
+    assert!(!one.matches(detect(&im, 0, 199), false));
+}
+
+#[test]
 fn belt_side_is_anatomical_and_clothing_is_excluded() {
     let mut im = RgbImage::from_pixel(200, 200, image::Rgb([244; 3]));
     let red = image::Rgb([180, 28, 30]);
@@ -163,8 +217,13 @@ fn belt_side_is_anatomical_and_clothing_is_excluded() {
     }
     let a = detect(&im, 0, 199).unwrap();
     assert!(a.prompt().contains("left hip"));
+    assert!(a.rear_prompt().0.contains("LEFT edge"));
     let patch = a.patch(0, 199, 200).unwrap();
     assert!(patch.x > 500 && patch.valid());
+    for y in 85..116 {
+        im.put_pixel(144, y, red);
+    }
+    assert_eq!(detect(&im, 0, 199).unwrap().patch(0, 199, 200), Some(patch));
     let mut shifted = RgbImage::from_pixel(200, 200, image::Rgb([244; 3]));
     for y in 97..120 {
         for x in 115..130 {
@@ -174,6 +233,7 @@ fn belt_side_is_anatomical_and_clothing_is_excluded() {
     let displaced = detect(&shifted, 0, 199);
     assert!(displaced.is_some() && !a.matches(displaced, false));
     let mirrored = detect(&image::imageops::flip_horizontal(&im), 0, 199);
+    assert!(mirrored.unwrap().rear_prompt().1.contains("right hip"));
     assert!(a.matches(mirrored, true));
     assert!(!a.matches(mirrored, false));
     for y in 87..110 {

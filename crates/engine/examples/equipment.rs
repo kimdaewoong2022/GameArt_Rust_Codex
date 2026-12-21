@@ -7,7 +7,7 @@ use support::generate;
 use uuid::Uuid;
 
 const BASE: &str = "A single original adult fantasy adventurer in a neutral standing pose facing straight towards the viewer. Show the entire body centered on a plain ivory paper background, from the top of the head to both boots, including all equipment with generous empty margins on every side. Detailed stylized painted game character art, fine dark ink outlines, clean flat colors with soft shading.";
-const CASES: [(&str, &str, &str); 3] = [
+const CASES: [(&str, &str, &str); 5] = [
     (
         "courier",
         "28417",
@@ -23,8 +23,25 @@ const CASES: [(&str, &str, &str); 3] = [
         "28419",
         "An adult ranger with short silver hair, dark green coat, brown leather boots and two matching orange utility belt pouches with brass clasps, one on each hip. Relaxed arms with empty hands.",
     ),
+    (
+        "navigator",
+        "28420",
+        "An adult navigator with black braided hair, olive linen tunic, charcoal trousers and brown boots. A single rectangular vermilion red leather map case with a brass button hangs on the right hip at the LEFT of the image. The opposite hip is bare. Both hands empty.",
+    ),
+    (
+        "artisan",
+        "28421",
+        "An adult artisan with a white beard, a short green work jacket, cream trousers and copper goggles. One square cobalt blue tool pouch with a silver clasp on the right hip on the LEFT of the page. Hands empty at his sides.",
+    ),
 ];
 fn main() -> Result<()> {
+    let requested: Vec<_> = std::env::args().skip(1).collect();
+    ensure!(
+        requested
+            .iter()
+            .all(|name| CASES.iter().any(|case| case.0 == name)),
+        "unknown equipment case"
+    );
     let path = std::env::current_dir()?
         .join(".local/equipment")
         .join(Uuid::new_v4().to_string());
@@ -34,6 +51,9 @@ fn main() -> Result<()> {
     ensure!(engine.diagnose(engine.settings())?.ready);
     let db = &engine.studio;
     for (name, seed, description) in CASES {
+        if !requested.is_empty() && !requested.iter().any(|s| s == name) {
+            continue;
+        }
         let pid = db.create_project(serde_json::from_value(json!({
             "name":name,"genre":"adventure","aspect":"16:9",
             "style":{"palette":"ochre","line":"ink","detail":"paper","lighting":"soft","exclusions":"logos"}
