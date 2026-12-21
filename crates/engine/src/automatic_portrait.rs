@@ -1,5 +1,127 @@
 use image::{Rgb, RgbImage};
 
+// When both temples are exposed against paper, keep the ellipse inside
+// the head instead of letting the model redraw ears, jaw and collar.
+pub(super) fn face_region(
+    im: &RgbImage,
+    crop: gameart_studio::PortraitCrop,
+) -> gameart_studio::FaceMask {
+    let fallback = gameart_studio::FaceMask {
+        cx: 500,
+        cy: 390,
+        rx: 175,
+        ry: 188,
+    };
+    let bg = im.get_pixel(0, 0);
+    let sample =
+        |x: u32, y: u32| im.get_pixel(crop.x + x * crop.size / 1000, crop.y + y * crop.size / 1000);
+    let mut radii = Vec::new();
+    for y in (285..370).step_by(5) {
+        let edge = |side: i32| {
+            (0..186).step_by(3).rev().find(|&r| {
+                let p = sample((500 + side * r) as u32, y);
+                (0..3).any(|i| p[i].abs_diff(bg[i]) > 55)
+            })
+        };
+        if let (Some(l), Some(r)) = (edge(-1), edge(1))
+            && l.abs_diff(r) <= 35
+            && l.max(r) < 160
+            && l.min(r) >= 94
+        {
+            radii.push(l.min(r) as u32);
+        }
+    }
+    if radii.len() < 12 {
+        return fallback;
+    }
+    let mid = radii.len() / 2;
+    let radius = *radii.select_nth_unstable(mid).1;
+    // A low chin can put the mouth near the feather. Extend the ellipse
+    // for these faces, never shrink it past the space needed for open lips.
+    let mut chin = Vec::new();
+    for x in (465..=535).step_by(5) {
+        let darkest = (440..535)
+            .step_by(2)
+            .map(|y| {
+                let p = sample(x, y);
+                (*p.0.iter().max().unwrap(), y)
+            })
+            .min()
+            .unwrap();
+        if darkest.0 < 108 && sample(x, darkest.1 - 16)[0].saturating_sub(darkest.0) > 45 {
+            chin.push(darkest.1);
+        }
+    }
+    let bottom = if chin.len() >= 9 {
+        chin.sort_unstable();
+        let y = chin[chin.len() / 2];
+        if chin.iter().filter(|&&v| y.abs_diff(v) <= 14).count() >= 9 {
+            (y - 5).max(488)
+        } else {
+            488
+        }
+    } else {
+        488
+    };
+    gameart_studio::FaceMask {
+        cx: 500,
+        cy: (bottom + 212) / 2,
+        rx: radius - 10,
+        ry: (bottom - 212) / 2,
+    }
+}
+
+#[test]
+fn low_chin_extends_the_mask_without_clipping_a_short_face() {
+    let crop = gameart_studio::PortraitCrop {
+        x: 0,
+        y: 0,
+        size: 400,
+    };
+    let face = |width: u32, row: u32| {
+        RgbImage::from_fn(400, 400, |x, y| {
+            if x.abs_diff(200) <= width && (row..row + 3).contains(&y) {
+                Rgb([33; 3])
+            } else if (150..250).contains(&x) {
+                Rgb([220, 165, 125])
+            } else {
+                Rgb([249; 3])
+            }
+        })
+    };
+    let outlined = face_region(&face(14, 208), crop);
+    assert!((510..520).contains(&(outlined.cy + outlined.ry)));
+    let short = face_region(&face(14, 185), crop);
+    assert_eq!(short.cy + short.ry, 488);
+    let speck = face_region(&face(2, 208), crop);
+    assert_eq!(speck.cy + speck.ry, 488);
+}
+
+#[test]
+fn narrow_mask_requires_consistent_bilateral_edges() {
+    for size in [200, 400, 800] {
+        let crop = gameart_studio::PortraitCrop { x: 19, y: 24, size };
+        let measure = |left: u32, right: u32, stop: u32| {
+            let im = RgbImage::from_fn(size + 50, size + 50, |x, y| {
+                let u = x.saturating_sub(crop.x) * 1000 / size;
+                let v = y.saturating_sub(crop.y) * 1000 / size;
+                if (500 - left..500 + right).contains(&u) && (80..stop).contains(&v) {
+                    Rgb([106, 72, 52])
+                } else {
+                    Rgb([249; 3])
+                }
+            });
+            face_region(&im, crop)
+        };
+        let narrow = measure(124, 124, 490);
+        assert!(narrow.valid() && (106..=116).contains(&narrow.rx));
+        assert!(narrow.cy - narrow.ry < 290 && narrow.cy + narrow.ry < 490);
+        assert_eq!(measure(124, 70, 490).rx, 175);
+        assert_eq!(measure(124, 124, 315).rx, 175);
+        assert_eq!(measure(182, 182, 490).rx, 175);
+    }
+}
+
 // An expression can erase part of a cheek even when the protected pixels
 // outside the mask are intact. Trace only background connected to an edge,
 // so the whites of the eyes and teeth are not counted as missing face.

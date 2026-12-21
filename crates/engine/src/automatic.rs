@@ -466,12 +466,7 @@ pub fn plan(studio: &Studio, pid: &str, rid: &str, version: u32, seed: u64) -> R
                 );
                 mask
             } else {
-                gameart_studio::FaceMask {
-                    cx: 500,
-                    cy: 390,
-                    rx: 175,
-                    ry: 188,
-                }
+                portrait::face_region(&im, crop)
             };
             let (crop, mask) = portrait::frame_portrait(crop, mask, &gear, w);
             b["portraitCrop"] = json!(crop);
