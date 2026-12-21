@@ -1,0 +1,49 @@
+@media (max-height: 805px) {
+  .welcome { padding-block: 15px; }
+  .project-form { padding: 23px 34px; }
+  .project-form header, .style-title { margin-bottom: 12px; }
+  .project-form .form-grid { row-gap: 10px; }
+  .project-form label { gap: 5px; }
+  .project-form footer { margin-top: 18px; }
+  .style-title { padding-top: 12px; margin-top: 15px; }
+  .cover { padding: 27px 32px; background-size: 100% 61%; }
+  .intro { margin-top: 30px; }
+  .cover h1 { font-size: 31px; }
+  .inner { padding-block: 20px; }
+  .page-title { margin-bottom: 18px; }
+  .editor { padding: 17px 19px; }
+  .editor section { margin-top: 14px; }
+  .editor section + section { padding-top: 14px; }
+  .editor textarea { height: 125px; }
+  .preview { height: max(475px, calc(100vh - 93px)); top: 16px; }
+  .preview > header { padding-block: 15px; }
+  .choices { margin-block: 9px; }
+  .sidebar { padding-top: 19px; }
+}
+@media (max-width: 1210px) {
+  .sidebar { padding-inline: 11px; }
+  .sidebar .brand { font-size: 18px; }
+  .brand span { width: 28px; height: 28px; }
+  .engine { padding-inline: 8px; }
+  .inner { padding-inline: 19px; }
+  .two-col { gap: 16px; }
+  .generation-fields { grid-template-columns: 1.2fr 1fr 70px; gap: 8px; }
+  .generation-fields select { padding-inline: 6px; }
+  .preview h2 { font-size: 16px; }
+  .summary-row, .combo { padding-inline: 14px; }
+  .job-row { grid-template-columns: 1.2fr 1.15fr .64fr 125px; }
+}
+@media (max-width: 1010px) {
+  .app { grid-template-columns: 160px 1fr; }
+  .brand b { display: none; }
+  .sidebar nav button { font-size: 14px; }
+  .two-col { grid-template-columns: 1fr; }
+  .preview { position: static; height: auto; }
+  .combo-list { flex: auto; max-height: 360px; }
+  .job-row { grid-template-columns: 1fr 1fr; }
+  .job-row .actions { justify-content: flex-start; }
+  .welcome-box { grid-template-columns: 1fr; max-width: 650px; }
+  .cover { background-position: right center; background-size: 260px; padding-block: 20px; }
+  .intro { display: none; }
+  .cover-link { margin-top: 12px; }
+}

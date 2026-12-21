@@ -1,0 +1,137 @@
+import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import { act, cleanup, fireEvent, render, screen } from "@testing-library/react";
+import App from "./App";
+import { api, type Job, type Project, type Reference } from "./api";
+import { editSamples } from "./plan";
+import { Viewer } from "./Viewer";
+
+const project: Project = {
+  id: "studio", version: 1, name: "항구", genre: "", aspect: "16:9",
+  style: { palette: "", lighting: "", detail: "", exclusions: "", line: "" },
+};
+const settings = { modelDir: "", comfyPort: 8188, lmPort: 1234 };
+const reference: Reference = { id: "input", name: "등대.png", width: 800, height: 600, sha256: "a".repeat(64) };
+const src = "data:image/png;base64,YWJj";
+const click = (name: string) => fireEvent.click(screen.getByRole("button", { name }));
+const selectFile = (file: File) => fireEvent.change(screen.getByLabelText(/참조 이미지 선택 사항/), {
+  target: { files: [file] },
+});
+
+beforeEach(() => {
+  vi.stubGlobal("__TAURI_INTERNALS__", {});
+  vi.stubGlobal("localStorage", { getItem: () => null, setItem: vi.fn() });
+  vi.spyOn(api, "projects").mockResolvedValue([project]);
+  vi.spyOn(api, "settings").mockResolvedValue(settings);
+  vi.spyOn(api, "diagnose").mockResolvedValue({ settings, ready: true, editReady: true, status: "READY", checks: [] });
+  vi.spyOn(api, "snapshot").mockResolvedValue({ project, paused: false, jobs: [] });
+  vi.spyOn(api, "references").mockResolvedValue([]);
+  vi.spyOn(api, "importReference").mockResolvedValue(reference);
+  vi.spyOn(api, "referenceImage").mockResolvedValue(src);
+  vi.spyOn(api, "preview").mockImplementation(async (_, batch) => batch.views.map((view, index) =>
+    ({ index, view, prompt: batch.prompt, seed: batch.seeds[0], selected: true })));
+  vi.spyOn(api, "enqueue").mockResolvedValue({ project, paused: false, jobs: [] });
+});
+afterEach(() => {
+  cleanup();
+  vi.restoreAllMocks();
+  vi.unstubAllGlobals();
+});
+
+it("requires consent after preview and sends only a registered reference ID with all selected views", async () => {
+  let finishList!: (value: Reference[]) => void;
+  vi.mocked(api.references).mockReturnValueOnce(new Promise(resolve => { finishList = resolve; }));
+  render(<App />);
+  await screen.findByText("파일 선택");
+  selectFile(new File(["abc"], reference.name, { type: "image/png" }));
+  const image = await screen.findByAltText("등록할 참조 이미지");
+  expect(image.getAttribute("src")).toBe(src);
+  // jsdom doesn't decode images. Supply the natural dimensions reported by WebView2.
+  Object.defineProperties(image, { naturalWidth: { value: 800 }, naturalHeight: { value: 600 } });
+  fireEvent.load(image);
+  click("등록하고 사용");
+  expect(api.importReference).not.toHaveBeenCalled();
+  fireEvent.click(screen.getByLabelText(/AI 편집에 사용할 권한/));
+  click("등록하고 사용");
+  await screen.findByAltText("선택한 참조 이미지");
+  await act(async () => finishList([]));
+  expect(screen.getByRole("option", { name: /등대.png/ })).toBeTruthy();
+  expect(api.importReference).toHaveBeenCalledWith(project.id, reference.name, "YWJj", true);
+  expect(api.referenceImage).toHaveBeenCalledWith(project.id, reference.id);
+  click("예시 입력");
+  click("3면도 선택");
+  click("실제 생성");
+  fireEvent.click(await screen.findByRole("button", { name: "3건 참조 편집 요청" }));
+  await screen.findByRole("heading", { name: "작업 대기열" });
+  const batch = vi.mocked(api.enqueue).mock.calls[0][1];
+  expect(batch).toMatchObject({ referenceId: reference.id, mode: "real", prompt: editSamples.character });
+  expect(batch.views).toHaveLength(3);
+  expect(JSON.stringify(batch)).not.toContain("YWJj");
+});
+
+it("discards late image data from an earlier selection", async () => {
+  vi.mocked(api.references).mockResolvedValue([reference, { ...reference, id: "other", name: "섬.png" }]);
+  let finishImage!: (value: string) => void;
+  vi.mocked(api.referenceImage).mockReturnValueOnce(new Promise(resolve => { finishImage = resolve; }));
+  render(<App />);
+  const select = await screen.findByLabelText("프로젝트 참조 이미지");
+  fireEvent.change(select, { target: { value: reference.id } });
+  fireEvent.change(select, { target: { value: "other" } });
+  await screen.findByAltText("선택한 참조 이미지");
+  await act(async () => finishImage("data:image/png;base64,MTIz"));
+  expect(screen.getByAltText("선택한 참조 이미지").getAttribute("src")).toBe(src);
+});
+
+it("reuses an image for backgrounds, checks edit readiness separately, and returns to text on removal", async () => {
+  vi.mocked(api.references).mockResolvedValue([reference]);
+  vi.mocked(api.diagnose).mockResolvedValue({ settings, ready: true, editReady: false, status: "READY", checks: [] });
+  render(<App />);
+  await screen.findByText("문구로만 생성 가능");
+  await screen.findByText("파일 선택");
+  click("배경");
+  fireEvent.change(await screen.findByLabelText("프로젝트 참조 이미지"), { target: { value: reference.id } });
+  await screen.findByAltText("선택한 참조 이미지");
+  click("예시 입력");
+  expect(screen.getByDisplayValue(editSamples.background)).toBeTruthy();
+  click("실제 생성");
+  fireEvent.click(await screen.findByRole("button", { name: "1건 참조 편집 요청" }));
+  expect(api.enqueue).not.toHaveBeenCalled();
+  click("참조 해제");
+  fireEvent.click(await screen.findByRole("button", { name: "1건 생성 요청" }));
+  expect(vi.mocked(api.enqueue).mock.calls[0][1].referenceId).toBeUndefined();
+});
+
+it("keeps the original selection after a bad replacement and blocks an unreadable input", async () => {
+  vi.mocked(api.references).mockResolvedValue([reference]);
+  vi.mocked(api.referenceImage).mockRejectedValue("HASH_MISMATCH");
+  render(<App />);
+  fireEvent.change(await screen.findByLabelText("프로젝트 참조 이미지"), { target: { value: reference.id } });
+  await screen.findByText("HASH_MISMATCH");
+  selectFile(new File(["abc"], "bad.gif", { type: "image/gif" }));
+  await screen.findByText(/16 MiB 이하/);
+  click("취소");
+  expect(api.importReference).not.toHaveBeenCalled();
+  click("예시 입력");
+  click("실제 생성");
+  fireEvent.click(await screen.findByRole("button", { name: "1건 참조 편집 요청" }));
+  expect(api.enqueue).not.toHaveBeenCalled();
+});
+
+it("compares an edited output to the reference and shows the saved PNG digest", async () => {
+  const job: Job = {
+    id: "result", batchId: "group", mode: "real", kind: "background", version: 1, referenceId: reference.id,
+    width: 1280, height: 720, prompt: editSamples.background, view: "", seed: "12", state: "succeeded",
+    sequence: 1, attempt: 1, createdAt: 1, error: null, output: {
+      width: 1280, height: 720, sha256: "b", modelHash: "c", graphHash: "d", serverVersion: "local", elapsedMs: 42,
+    },
+  };
+  vi.mocked(api.references).mockResolvedValue([reference]);
+  vi.spyOn(api, "reviews").mockResolvedValue([]);
+  vi.spyOn(api, "image").mockResolvedValue("data:image/png;base64,eHl6");
+  render(<Viewer snapshot={{ project, jobs: [job], paused: false }} job={job}
+    close={vi.fn()} changed={vi.fn()} reuse={vi.fn()} />);
+  expect((await screen.findByAltText("참조 이미지")).getAttribute("src")).toBe(src);
+  fireEvent.click(screen.getByLabelText("겹쳐 보기"));
+  expect(screen.getByLabelText("비교본 불투명도")).toBeTruthy();
+  click("생성 이력");
+  await screen.findByText(reference.sha256);
+});

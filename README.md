@@ -1,2 +1,58 @@
-# GameArt_Rust_Codex
-게임 이미지 생성용 자동화 툴
+# GameArt Studio
+
+한국어로 캐릭터와 배경을 기획하고 Windows PC에서 FLUX.2 Klein 4B Distilled로 생성하는 Rust 데스크톱 앱이다. 프로젝트마다 스타일 버전, 시드, 원본과 검수 기록을 보관한다. **현재는 내부 제작과 시안 검수용이다.** 납품 승인과 권리 철회 추적, 백업 복원 등은 [진행표](docs/progress.md)에 별도로 표시했다.
+
+## 이 PC에서 실행
+
+설치와 릴리스 빌드를 마친 폴더에서 [Start-GameArt.cmd](Start-GameArt.cmd)를 실행한다. 기본 포트 8188에 서버가 없으면 저장소 전용 ComfyUI를 최소화된 콘솔로 실행한 뒤 앱을 연다. 다른 주소를 쓰는 경우 서버를 직접 준비하고 `target\release\gameart.exe`를 연다. 서버는 앱과 독립적으로 실행된다. 전용 콘솔은 작업을 마친 후 Ctrl+C로 종료할 수 있다.
+
+1. 환경 점검에서 본체, 인코더, VAE의 SHA-256과 ComfyUI 그래프를 확인한다. 최초 실행에는 16 GB 이상의 파일을 읽는다. LM Studio 연결은 선택 사항이다.
+2. 프로젝트에 화풍과 제외 요소를 저장한다. **작업실**에서 캐릭터나 배경을 선택하고 프롬프트를 쓴다. **기획·트렌드**에서 직접 등록한 자료를 비교하거나 로컬 LLM을 선택할 수 있다.
+3. 시점과 시드 조합을 펼쳐 원하는 항목만 선택한다. 초기값 **시뮬레이션**은 이미지가 생기지 않는다. 환경 검사 통과 후 **실제 생성**을 선택하면 GPU에서 순서대로 처리한다.
+4. 캐릭터와 배경 모두 [참조 이미지로 시작하기](docs/reference-images.md)를 지원한다. 권한을 확인한 PNG, JPEG, WebP 한 장을 편집에 쓸 수 있다.
+5. **이미지 검수**에서 확대·비교하고 채택, 수정, 반려 이력을 남긴다. 채택본만 검토 근거를 입력하고 **시안 출력**으로 내보낼 수 있다. 출력 폴더의 `preview/`에는 재인코딩한 PNG가, `private/`에는 검수 근거와 생성 기록이 들어간다.
+
+기본 데이터 경로는 `%LOCALAPPDATA%\studio.gameart.klein\projects\<프로젝트 UUID>`다. 원본은 `originals/`, 참조 사본은 `refs/`, 시안은 `exports/`에 있다. 원본과 DB를 따로 이동하지 않는다. 프로젝트와 ComfyUI 이력에는 프롬프트와 내부 자료가 남을 수 있다.
+
+## 새 Windows PC에서 준비
+
+Rust MSVC와 C++ 빌드 도구, WebView2, Node.js와 npm이 필요하다. 이 PC의 검증 버전은 Rust 1.100.1, Node.js 26.14.0, npm 11.21.3이다. GPU 실행에는 Python 3.12와 NVIDIA 환경이 추가로 필요하다. [설치 절차 및 가중치 출처](docs/runtime.md)를 확인한다. 본체 파일은 다운로드 폴더나 저장소 최상위에 직접 준비한다. 모델 가중치와 앱 실행 파일은 Git에 포함하지 않는다.
+
+~~~powershell
+npm --prefix apps/desktop ci
+npm --prefix apps/desktop run build
+cargo build --release --locked -p gameart --features custom-protocol
+# GPU를 쓸 때 한 번만 실행한다. 경로가 다르면 Python 3.12 실행 파일을 지정한다.
+pwsh -File scripts/Setup-Comfy.ps1 -Python python
+.\Start-GameArt.cmd
+~~~
+
+앱 개발 모드는 `npm --prefix apps/desktop run tauri -- dev`로 실행한다. GPU 없이도 프로젝트, 조합 계획, 대기열 복구를 시험할 수 있다. 로컬 ComfyUI에는 `127.0.0.1`을 통해서만 접속한다. 앱 자체는 모델이나 외부 자료를 다운로드하지 않는다.
+
+## 검증
+
+~~~powershell
+cargo fmt --all -- --check
+cargo clippy --workspace --all-targets --locked -- -D warnings
+cargo test --workspace --locked
+npm --prefix apps/desktop run typecheck
+npm --prefix apps/desktop run test:ci
+npm --prefix apps/desktop run build
+~~~
+
+앱을 열어 둔 상태에서도 아래처럼 다른 데이터 폴더를 지정해 검사할 수 있다. 각 실행은 새 시험 프로젝트를 만든다. 실제 생성은 해당 옵션으로 명시할 때만 동작한다.
+
+~~~powershell
+cargo run --release --locked -p gameart-engine --example smoke -- --simulate "$PWD\.local\simulation"
+cargo run --release --locked -p gameart-engine --example smoke -- --generate "$PWD\.local\samples"
+cargo run --release --locked -p gameart-engine --example smoke -- --edit "$PWD\.local\edit"
+cargo run --release --locked -p gameart-engine --example benchmark -- "$PWD\.local\benchmark"
+~~~
+
+## 코드와 설계
+
+- [studio](crates/studio/src/lib.rs)는 모델 검증 규칙, 프로젝트별 SQLite, 대기열 선점, 참조 사본과 검수를 담당한다.
+- [engine](crates/engine/src/lib.rs)은 가중치·서버 진단, 기획, GPU 잠금, 추론, PNG 보관과 시안 출력을 담당한다.
+- [desktop](apps/desktop/src)는 React·TypeScript 화면이며 [Tauri 2 명령](apps/desktop/src-tauri/src/main.rs)을 통해서만 엔진에 접근한다.
+- [워크플로](workflows)는 고정된 공식 템플릿의 Distilled 경로를 [API 형식으로 변환](scripts/export-workflow.mjs)한 결과다. 모델 이름과 노드 연결을 변경했다면 해시와 실기기 호환성을 다시 확인해야 한다.
+- 기준 문서는 [요구사항](docs/01_Requirements_KO.md), [설계서](docs/02_Design_KO.md), [개발 순서](docs/03_Codex_Start_KO.md)다.

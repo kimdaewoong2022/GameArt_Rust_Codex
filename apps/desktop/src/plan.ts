@@ -1,0 +1,92 @@
+import type { Batch, Job, Kind, Project, Style } from "./api";
+
+export const kinds = { character: "캐릭터", background: "배경" };
+export const variants = {
+  character: [
+    ["기본", ""],
+    ["정면", "Full-body front view, facing the viewer."],
+    ["왼쪽 측면", "Full-body profile showing the character's own left side."],
+    ["후면", "Full-body rear view, facing away from the viewer."],
+    ["초상화", "Head and shoulders portrait, a neutral expression."],
+    ["미소", "Head and shoulders portrait with a gentle smile."],
+    ["놀람", "Head and shoulders portrait with a surprised expression."],
+  ],
+  background: [
+    ["기본", ""],
+    ["일출", "Early sunrise, warm light on the horizon."],
+    ["낮", "Bright daylight, clear shadows."],
+    ["노을", "Golden sunset, long shadows."],
+    ["밤", "Moonlit night, deep blue shadows."],
+    ["안개", "Low fog, atmospheric perspective."],
+    ["비", "Rain with wet surfaces and soft reflections."],
+  ],
+};
+export const samples: Record<Kind, string> = {
+  character: "A young adult lighthouse keeper with silver hair, a moss green coat and a brass lantern filled with glowing seeds on the left hip. Stylized hand-painted game character, plain ivory background, centered composition, generous space around the figure.",
+  background: "A small coastal village beneath a green-roofed lighthouse. Windblown pines in the foreground, terracotta roofs in the middle distance, layered cliffs along the horizon. Hand-painted side-scrolling game scenery, a clear walking path across the lower quarter.",
+};
+export const editSamples: Record<Kind, string> = {
+  character: "Keep the same character, face, hairstyle, clothing and proportions. Add a small silver compass to the character's right hand.",
+  background: "Keep the same camera angle, horizon, landmarks and paths. Change the lighting to moonlight with a few warm lights in the distance.",
+};
+const styleLabels: Record<keyof Style, string> = {
+  palette: "Color palette", line: "Line weight", lighting: "Lighting", detail: "Level of detail", exclusions: "Avoid",
+};
+export function stylePrompt(style: Style) {
+  return (Object.keys(styleLabels) as (keyof Style)[]).filter(k => style[k].trim())
+    .map(k => `${styleLabels[k]}: ${style[k].trim()}`).join(". ");
+}
+export function variantName(kind: Kind, view: string) {
+  return variants[kind].find(([, text]) => text === view)?.[0] ?? view;
+}
+export function jobName(job: Job) {
+  return `${kinds[job.kind]} · ${variantName(job.kind, job.view)}${job.referenceId ? " · 참조 편집" : ""}`;
+}
+export function randomSeed() {
+  return crypto.getRandomValues(new Uint32Array(1))[0].toString();
+}
+export type Draft = Omit<Batch, "seeds"> & { seed: string; count: number; sourcePrompt?: string };
+export function newDraft(project: Project, kind: Kind = "character"): Draft {
+  const [width, height] = kind === "character" ? [832, 1216] : [1280, 720];
+  return {
+    batchId: crypto.randomUUID(), kind, width, height, version: project.version, mode: "simulation",
+    prompt: "", views: [""], seed: randomSeed(), count: 1, excluded: [],
+  };
+}
+export function reuseDraft(job: Job): Draft {
+  const { width, height, kind, view, seed, version, prompt, mode } = job;
+  // Stored prompts already include the selected view once.
+  const suffix = view ? " " + view : "";
+  const hasSuffix = suffix !== "" && prompt.endsWith(suffix);
+  return {
+    batchId: crypto.randomUUID(), kind, width, height, version, mode, seed, count: 1, excluded: [],
+    referenceId: job.referenceId, trendIds: job.trendIds,
+    views: [hasSuffix ? view : ""], prompt: hasSuffix ? prompt.slice(0, -suffix.length) : prompt,
+  };
+}
+export function buildBatch(draft: Draft): Batch | string {
+  const { seed, count, sourcePrompt: _sourcePrompt, ...batch } = draft;
+  if (!batch.prompt.trim()) return batch.referenceId
+    ? "참조 이미지에서 유지할 요소와 바꿀 내용을 적어 주세요."
+    : "프롬프트를 입력하면 조합을 확인할 수 있습니다.";
+  if (!batch.views.length) return "변형을 한 개 이상 선택하세요.";
+  if (batch.views.some(v => [...batch.prompt.trim()].length + (v ? [...v].length + 1 : 0) > 4000)) {
+    return "변형 문구를 포함해 4,000자 이하로 작성하세요.";
+  }
+  if (![batch.width, batch.height].every(n => n >= 512 && n <= 1536 && n % 16 === 0) ||
+      batch.width * batch.height > 1572864) return "크기는 각 변 512~1536px, 16의 배수, 총 1,572,864픽셀 이하입니다.";
+  if (!Number.isInteger(count) || count < 1 || count * batch.views.length > 100) {
+    return "시드 수는 1 이상, 전체 조합은 100개까지 가능합니다.";
+  }
+  if (!/^(0|[1-9]\d{0,19})$/.test(seed) || BigInt(seed) + BigInt(count - 1) > 18446744073709551615n) {
+    return "시드 범위는 0~18446744073709551615입니다. 앞에 불필요한 0을 넣지 마세요.";
+  }
+  return { ...batch, seeds: Array.from({ length: count }, (_, i) => String(BigInt(seed) + BigInt(i))) };
+}
+export const pending = (job: Job) => ["queued", "submitting", "submitted", "running", "saving"].includes(job.state);
+export const successful = (job: Job) => job.state === "succeeded" && job.mode === "real" && !!job.output;
+export function timestamp(value: number) {
+  return new Date(value).toLocaleString("ko-KR", {
+    year: "numeric", month: "2-digit", day: "2-digit", hour: "2-digit", minute: "2-digit", hour12: false,
+  });
+}

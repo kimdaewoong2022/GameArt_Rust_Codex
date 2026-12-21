@@ -1,0 +1,18 @@
+[package]
+name = "gameart"
+edition = "2024"
+version = "0.1.0"
+publish = false
+
+[build-dependencies]
+tauri-build = "2"
+
+[dependencies]
+gameart-engine = { path = "../../../crates/engine" }
+gameart-studio = { path = "../../../crates/studio" }
+tauri = "2"
+serde = { version = "1", features = ["derive"] }
+anyhow = "1"
+
+[features]
+custom-protocol = ["tauri/custom-protocol"]

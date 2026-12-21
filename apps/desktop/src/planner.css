@@ -1,0 +1,15 @@
+.planner {
+  display: grid; grid-template-rows: auto minmax(0, 1fr) auto; position: fixed;
+  inset: 5vh max(4vw, (100vw - 1120px) / 2); z-index: 11; overflow: hidden;
+}
+.planner > header, .planner > footer { padding: 14px 23px; }
+.planner > footer button { flex-shrink: 0; }
+.planner-body { display: grid; grid-template-columns: 42% 58%; grid-template-rows: minmax(0, 1fr); border-block: 1px solid var(--line); }
+.planner-body > div { overflow-y: auto; padding: 21px 24px; }
+.planner-body > div:first-child { border-right: 1px solid var(--line); background: #191a20; }
+.planner-body .readable { margin-top: -10px; }
+.planner h3 small { margin-left: 6px; }
+.planner .register { gap: 11px; }
+.trend { padding: 15px; background: #23252d; border-radius: 12px; border: 1px solid #373943; }
+.trend p { margin: 6px 0; }
+.trend details { margin-top: 10px; }

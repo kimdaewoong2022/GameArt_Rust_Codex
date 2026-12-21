@@ -1,0 +1,15 @@
+.reference-selection { margin-top: 9px; }
+.reference-selection img {
+  width: 74px; height: 74px; object-fit: contain; background: #121318;
+  border: 1px solid var(--line); border-radius: 8px;
+}
+.reference-picker > p { margin-top: 4px; }
+.reference-dialog {
+  width: min(480px, 90vw); max-height: 90vh; position: fixed; z-index: 11;
+  left: 50%; top: 50%; transform: translate(-50%, -50%); padding: var(--space);
+  overflow-y: auto; box-shadow: 0 17px 100px #0006;
+}
+.reference-dialog img {
+  align-self: center; max-height: 39vh; max-width: 100%; object-fit: contain;
+  background: white; border-radius: 8px;
+}

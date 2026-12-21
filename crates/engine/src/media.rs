@@ -1,0 +1,192 @@
+use crate::{
+    comfy::MAX_PNG,
+    weights::{WEIGHTS, hash},
+};
+use anyhow::{Context, Result, ensure};
+use base64::{Engine, engine::general_purpose::STANDARD};
+use gameart_studio::{Job, Studio};
+use image::{DynamicImage, ImageFormat, ImageReader, Limits};
+use serde_json::json;
+use std::{
+    fs::{self, File},
+    io::{Cursor, Read, Write},
+    path::PathBuf,
+};
+use tempfile::{Builder, NamedTempFile};
+
+fn decode(bytes: &[u8], job: &Job) -> Result<DynamicImage> {
+    ensure!(
+        bytes.len() as u64 <= MAX_PNG && bytes.get(0..8) == Some(b"\x89PNG\r\n\x1a\n"),
+        "PNG 파일 형식 오류"
+    );
+    let mut reader = ImageReader::with_format(Cursor::new(bytes), ImageFormat::Png);
+    let mut limits = Limits::default();
+    limits.max_image_width = Some(job.width.min(1536));
+    limits.max_image_height = Some(job.height.min(1536));
+    limits.max_alloc = Some(64 * 1024 * 1024);
+    reader.limits(limits);
+    let image = reader.decode().context("PNG 디코딩 실패")?;
+    ensure!(
+        (image.width(), image.height()) == (job.width, job.height),
+        "출력 크기가 요청과 일치하지 않습니다."
+    );
+    Ok(image)
+}
+
+fn read_png(path: PathBuf) -> Result<Vec<u8>> {
+    let mut bytes = Vec::new();
+    File::open(path)?
+        .take(MAX_PNG + 1)
+        .read_to_end(&mut bytes)?;
+    ensure!(bytes.len() as u64 <= MAX_PNG, "이미지 크기 초과");
+    Ok(bytes)
+}
+
+pub(crate) fn save(studio: &Studio, pid: &str, job: &Job, bytes: &[u8]) -> Result<String> {
+    decode(bytes, job)?;
+    let digest = hash(bytes);
+    let target = studio.image_path(pid, &job.id)?;
+    if target.try_exists()? {
+        ensure!(
+            hash(&read_png(target)?) == digest,
+            "기존 원본과 서버 결과가 다릅니다. 원본을 보존했습니다."
+        );
+        return Ok(digest);
+    }
+    let mut file = NamedTempFile::new_in(studio.staging_dir(pid)?)?;
+    file.write_all(bytes)?;
+    file.as_file().sync_all()?;
+    ensure!(
+        hash(&read_png(file.path().to_owned())?) == digest,
+        "저장 중 파일이 변경되었습니다."
+    );
+    file.persist_noclobber(target).map_err(|e| e.error)?;
+    Ok(digest)
+}
+
+fn checked(studio: &Studio, pid: &str, job: &Job) -> Result<Vec<u8>> {
+    ensure!(
+        job.state == "succeeded" && job.mode == "real",
+        "실제 생성이 완료된 작업만 열 수 있습니다."
+    );
+    let output = job.output.as_ref().context("생성 이력 누락")?;
+    let bytes = read_png(studio.image_path(pid, &job.id)?)?;
+    ensure!(
+        hash(&bytes) == output.sha256,
+        "HASH_MISMATCH · 원본 파일이 변경되었습니다."
+    );
+    Ok(bytes)
+}
+
+pub fn image_data(studio: &Studio, pid: &str, jid: &str) -> Result<String> {
+    let job = studio.job(pid, jid)?;
+    let bytes = checked(studio, pid, &job)?;
+    Ok(format!("data:image/png;base64,{}", STANDARD.encode(bytes)))
+}
+
+fn safe_name(name: &str) -> bool {
+    let upper = name.to_ascii_uppercase();
+    let device = matches!(upper.as_str(), "CON" | "PRN" | "AUX" | "NUL")
+        || ["COM", "LPT"].iter().any(|p| {
+            upper
+                .strip_prefix(p)
+                .is_some_and(|n| n.len() == 1 && n.as_bytes()[0].is_ascii_digit())
+        });
+    !device
+        && (1..=80).contains(&name.len())
+        && name
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-')
+}
+
+pub struct Proof<'a> {
+    pub actor: &'a str,
+    pub evidence: &'a str,
+    pub rights_confirmed: bool,
+}
+
+/// Internal proofing only. The external delivery gate requires a full source and
+/// rights ledger including expiry, scope, and revocation and is intentionally absent.
+pub fn export_png(
+    studio: &Studio,
+    pid: &str,
+    jid: &str,
+    name: &str,
+    proof: Proof<'_>,
+) -> Result<PathBuf> {
+    ensure!(
+        safe_name(name),
+        "영문, 숫자, 밑줄, 하이픈만 사용하고 예약어를 피하세요."
+    );
+    ensure!(
+        proof.rights_confirmed
+            && !proof.actor.trim().is_empty()
+            && !proof.evidence.trim().is_empty()
+            && proof.actor.chars().count() <= 100
+            && proof.evidence.chars().count() <= 4000,
+        "RIGHTS_BLOCKED · 확인자와 모델 및 창작물 검토 근거가 필요합니다."
+    );
+    let reviews = studio.reviews(pid, jid)?;
+    ensure!(
+        reviews
+            .first()
+            .is_some_and(|r| r.input.status == "approved"),
+        "최종 검수에서 채택된 원본만 출력할 수 있습니다."
+    );
+    let job = studio.job(pid, jid)?;
+    let bytes = checked(studio, pid, &job)?;
+    let image = decode(&bytes, &job)?;
+    let mut clean = Cursor::new(Vec::new());
+    image.write_to(&mut clean, ImageFormat::Png)?;
+    let clean = clean.into_inner();
+    let exports = studio.project_dir(pid)?.join("exports");
+    let target = exports.join(name);
+    ensure!(
+        !fs::read_dir(&exports)?
+            .any(|entry| entry
+                .is_ok_and(|e| e.file_name().to_string_lossy().eq_ignore_ascii_case(name))),
+        "이름이 중복됩니다. 다른 이름을 선택하세요."
+    );
+    let draft = Builder::new()
+        .prefix("proof-")
+        .tempdir_in(studio.staging_dir(pid)?)?;
+    let public = draft.path().join("preview");
+    let private = draft.path().join("private");
+    fs::create_dir(&public)?;
+    fs::create_dir(&private)?;
+    let filename = format!("{name}.png");
+    fs::write(public.join(&filename), &clean)?;
+    let reference = job
+        .reference_id
+        .as_deref()
+        .map(|rid| crate::reference::checked(studio, pid, rid).map(|(source, _)| source))
+        .transpose()?;
+    let log = json!({"purpose":"internal_preview","job":job,"reference":reference,"reviewHistory":reviews,
+        "actor":proof.actor,"evidence":proof.evidence,"checkedWeights":WEIGHTS.iter().map(|w|
+            json!({"name":w.name,"sha256":w.sha})).collect::<Vec<_>>(),
+        "file":filename,"outputSha256":hash(&clean)});
+    fs::write(
+        private.join("record.json"),
+        serde_json::to_vec_pretty(&log)?,
+    )?;
+    ensure!(
+        serde_json::to_value(studio.reviews(pid, jid)?)? == log["reviewHistory"],
+        "검수 내용이 변경되었습니다. 다시 확인하세요."
+    );
+    fs::rename(draft.path(), &target)?;
+    Ok(target.join("preview"))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn only_safe_basenames() {
+        for bad in [
+            "", "../x", "CON", "prn", "COM2", "Lpt1", "a\\b", "x:y", "x.png", "x ", ".",
+        ] {
+            assert!(!safe_name(bad));
+        }
+        assert!(safe_name("keeper_front-v1"));
+    }
+}

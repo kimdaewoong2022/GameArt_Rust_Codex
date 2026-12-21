@@ -1,0 +1,169 @@
+{
+  "76": {
+    "class_type": "PrimitiveStringMultiline",
+    "inputs": {
+      "value": ""
+    }
+  },
+  "78": {
+    "class_type": "SaveImage",
+    "inputs": {
+      "images": [
+        "77:65",
+        0
+      ],
+      "filename_prefix": "gameart"
+    }
+  },
+  "77:61": {
+    "class_type": "KSamplerSelect",
+    "inputs": {
+      "sampler_name": "euler"
+    }
+  },
+  "77:64": {
+    "class_type": "SamplerCustomAdvanced",
+    "inputs": {
+      "noise": [
+        "77:73",
+        0
+      ],
+      "guider": [
+        "77:63",
+        0
+      ],
+      "sampler": [
+        "77:61",
+        0
+      ],
+      "sigmas": [
+        "77:62",
+        0
+      ],
+      "latent_image": [
+        "77:66",
+        0
+      ]
+    }
+  },
+  "77:65": {
+    "class_type": "VAEDecode",
+    "inputs": {
+      "samples": [
+        "77:64",
+        0
+      ],
+      "vae": [
+        "77:72",
+        0
+      ]
+    }
+  },
+  "77:66": {
+    "class_type": "EmptyFlux2LatentImage",
+    "inputs": {
+      "width": [
+        "77:68",
+        0
+      ],
+      "height": [
+        "77:69",
+        0
+      ],
+      "batch_size": 1
+    }
+  },
+  "77:68": {
+    "class_type": "PrimitiveInt",
+    "inputs": {
+      "value": 1024
+    }
+  },
+  "77:69": {
+    "class_type": "PrimitiveInt",
+    "inputs": {
+      "value": 1024
+    }
+  },
+  "77:73": {
+    "class_type": "RandomNoise",
+    "inputs": {
+      "noise_seed": 0
+    }
+  },
+  "77:70": {
+    "class_type": "UNETLoader",
+    "inputs": {
+      "unet_name": "flux-2-klein-4b.safetensors",
+      "weight_dtype": "default"
+    }
+  },
+  "77:71": {
+    "class_type": "CLIPLoader",
+    "inputs": {
+      "clip_name": "qwen_3_4b.safetensors",
+      "type": "flux2",
+      "device": "default"
+    }
+  },
+  "77:72": {
+    "class_type": "VAELoader",
+    "inputs": {
+      "vae_name": "flux2-vae.safetensors"
+    }
+  },
+  "77:63": {
+    "class_type": "CFGGuider",
+    "inputs": {
+      "cfg": 1,
+      "model": [
+        "77:70",
+        0
+      ],
+      "positive": [
+        "77:74",
+        0
+      ],
+      "negative": [
+        "77:76",
+        0
+      ]
+    }
+  },
+  "77:76": {
+    "class_type": "ConditioningZeroOut",
+    "inputs": {
+      "conditioning": [
+        "77:74",
+        0
+      ]
+    }
+  },
+  "77:74": {
+    "class_type": "CLIPTextEncode",
+    "inputs": {
+      "text": [
+        "76",
+        0
+      ],
+      "clip": [
+        "77:71",
+        0
+      ]
+    }
+  },
+  "77:62": {
+    "class_type": "Flux2Scheduler",
+    "inputs": {
+      "steps": 4,
+      "width": [
+        "77:68",
+        0
+      ],
+      "height": [
+        "77:69",
+        0
+      ]
+    }
+  }
+}

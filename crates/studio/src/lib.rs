@@ -1,0 +1,332 @@
+//! Game Art Studio의 프로젝트와 영속 작업 대기열.
+mod model;
+mod paths;
+mod queue;
+mod references;
+
+use std::{
+    fs::{self, File},
+    path::{Path, PathBuf},
+    time::{Duration, SystemTime, UNIX_EPOCH},
+};
+
+pub use model::*;
+use paths::{check_file, check_id, dir, file_if_present, id, lock_root};
+pub use references::{
+    MAX_REFERENCE_AXIS, MAX_REFERENCE_PIXELS, MAX_REFERENCE_PNG, validate_reference_size,
+};
+use rusqlite::{Connection, OpenFlags, TransactionBehavior::Immediate, params};
+
+const SUBDIRS: &[&str] = &[
+    "refs",
+    "originals",
+    "derivatives",
+    "thumbs",
+    "workflows",
+    "evidence",
+    "staging",
+    "exports",
+];
+const SCHEMA: &str = include_str!("../../../migrations/001_studio.sql");
+const TRENDS: &str = include_str!("../../../migrations/002_trends.sql");
+const REFERENCES: &str = include_str!("../../../migrations/003_reference_images.sql");
+
+pub type Result<T> = std::result::Result<T, Error>;
+
+#[derive(Debug, thiserror::Error)]
+pub enum Error {
+    #[error("{0}")]
+    Invalid(&'static str),
+    #[error("이미 다른 작업실이 이 폴더를 사용 중입니다.")]
+    Locked,
+    #[error("프로젝트 경로가 안전하지 않습니다. 링크와 외부 경로를 확인하세요.")]
+    UnsafePath,
+    #[error("이미 처리된 작업이거나 현재 상태에서 허용되지 않는 요청입니다.")]
+    State,
+    #[error("STORAGE_FULL · 저장 공간을 확보하세요.")]
+    StorageFull,
+    #[error("프로젝트 파일 오류 · {0}")]
+    Io(#[source] std::io::Error),
+    #[error("프로젝트 데이터베이스 오류 · {0}")]
+    Db(#[source] rusqlite::Error),
+    #[error("프로젝트 기록 형식 오류 · {0}")]
+    Json(#[from] serde_json::Error),
+}
+
+impl From<rusqlite::Error> for Error {
+    fn from(e: rusqlite::Error) -> Self {
+        if e.sqlite_error_code() == Some(rusqlite::ErrorCode::DiskFull) {
+            Self::StorageFull
+        } else {
+            Self::Db(e)
+        }
+    }
+}
+
+impl From<std::io::Error> for Error {
+    fn from(e: std::io::Error) -> Self {
+        if e.kind() == std::io::ErrorKind::StorageFull {
+            Self::StorageFull
+        } else {
+            Self::Io(e)
+        }
+    }
+}
+
+fn now() -> u64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_millis() as u64
+}
+
+fn connect(folder: &Path, new: bool) -> Result<Connection> {
+    let path = folder.join("project.sqlite");
+    let mut flags = OpenFlags::SQLITE_OPEN_READ_WRITE | OpenFlags::SQLITE_OPEN_NOFOLLOW;
+    if new {
+        flags |= OpenFlags::SQLITE_OPEN_CREATE;
+    } else {
+        check_file(&path)?;
+    }
+    for suffix in ["-wal", "-shm", "-journal"] {
+        file_if_present(&folder.join(format!("project.sqlite{suffix}")))?;
+    }
+    let conn = Connection::open_with_flags(path, flags)?;
+    conn.busy_timeout(Duration::from_secs(3))?;
+    conn.pragma_update(None, "foreign_keys", true)?;
+    conn.pragma_update(None, "trusted_schema", false)?;
+    if new {
+        conn.pragma_update(None, "journal_mode", "WAL")?;
+    } else if !matches!(
+        conn.pragma_query_value(None, "user_version", |r| r.get::<_, i64>(0))?,
+        1..=3
+    ) {
+        return Err(Error::Invalid(
+            "지원하지 않는 프로젝트 데이터베이스 버전입니다.",
+        ));
+    }
+    Ok(conn)
+}
+
+fn project(conn: &Connection) -> Result<Project> {
+    let (id, version, json): (String, u32, String) = conn.query_row(
+        "SELECT p.id, s.version, s.input_json FROM projects p
+         JOIN style_revisions s ON p.id = s.project_id AND p.active_version = s.version",
+        [],
+        |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+    )?;
+    let ProjectInput {
+        name,
+        genre,
+        aspect,
+        style,
+    } = serde_json::from_str(&json)?;
+    Ok(Project {
+        id,
+        name,
+        genre,
+        aspect,
+        style,
+        version,
+    })
+}
+
+fn append_style(conn: &Connection, pid: &str, input: &ProjectInput) -> Result<Project> {
+    conn.execute(
+        "INSERT INTO style_revisions(id,project_id,version,input_json,created_at)
+         SELECT ?1,id,active_version,?2,?3 FROM projects WHERE id=?4",
+        params![id(), serde_json::to_string(input)?, now(), pid],
+    )?;
+    project(conn)
+}
+
+/// The lifetime lock protects crash recovery from a second application instance.
+/// Each operation owns a short-lived SQLite connection and can run from a worker thread.
+pub struct Studio {
+    base: PathBuf,
+    _owner: File,
+}
+
+impl Studio {
+    pub fn open(base: &Path) -> Result<Self> {
+        let owner = lock_root(base)?;
+        let studio = Self {
+            base: base.canonicalize()?,
+            _owner: owner,
+        };
+        for pid in studio.project_ids()? {
+            let mut conn = studio.connection(&pid)?;
+            let version = conn.pragma_query_value(None, "user_version", |r| r.get::<_, i64>(0))?;
+            if version < 3 {
+                let tx = conn.transaction_with_behavior(Immediate)?;
+                if version == 1 {
+                    tx.execute_batch(TRENDS)?;
+                }
+                tx.execute_batch(REFERENCES)?;
+                tx.commit()?;
+            }
+            studio.recover(&pid)?;
+        }
+        Ok(studio)
+    }
+
+    fn project_ids(&self) -> Result<Vec<String>> {
+        let mut ids = Vec::new();
+        for entry in fs::read_dir(&self.base)? {
+            let name = entry?.file_name();
+            if let Some(s) = name.to_str().filter(|s| check_id(s).is_ok()) {
+                ids.push(s.to_owned());
+            }
+        }
+        ids.sort_unstable();
+        Ok(ids)
+    }
+
+    fn folder(&self, pid: &str) -> Result<PathBuf> {
+        check_id(pid)?;
+        dir(self.base.join(pid))
+    }
+
+    fn connection(&self, pid: &str) -> Result<Connection> {
+        let conn = connect(&self.folder(pid)?, false)?;
+        if conn.query_row("SELECT id FROM projects", [], |row| row.get::<_, String>(0))? != pid {
+            return Err(Error::UnsafePath);
+        }
+        Ok(conn)
+    }
+
+    pub fn projects(&self) -> Result<Vec<Project>> {
+        let mut projects = Vec::new();
+        for pid in self.project_ids()? {
+            projects.push(project(&self.connection(&pid)?)?);
+        }
+        projects.sort_by(|a, b| a.name.cmp(&b.name));
+        Ok(projects)
+    }
+
+    pub fn create_project(&self, input: ProjectInput) -> Result<Project> {
+        input.validate()?;
+        let pid = id();
+        // Publish the directory only after all files and the initial revision are committed.
+        let pending = self.base.join(format!(".new-{pid}"));
+        fs::create_dir(&pending)?;
+        for sub in SUBDIRS {
+            fs::create_dir(pending.join(sub))?;
+        }
+        let mut conn = connect(&pending, true)?;
+        let tx = conn.transaction_with_behavior(Immediate)?;
+        tx.execute_batch(SCHEMA)?;
+        tx.execute_batch(TRENDS)?;
+        tx.execute_batch(REFERENCES)?;
+        tx.execute(
+            "INSERT INTO projects(id,active_version) VALUES(?1,1)",
+            [&pid],
+        )?;
+        let project = append_style(&tx, &pid, &input)?;
+        tx.commit()?;
+        drop(conn);
+        fs::rename(pending, self.base.join(pid))?;
+        Ok(project)
+    }
+
+    pub fn save_project(&self, pid: &str, input: ProjectInput) -> Result<Project> {
+        input.validate()?;
+        let mut conn = self.connection(pid)?;
+        let tx = conn.transaction_with_behavior(Immediate)?;
+        tx.execute(
+            "UPDATE projects SET active_version=active_version+1 WHERE id=?1",
+            [pid],
+        )?;
+        let project = append_style(&tx, pid, &input)?;
+        tx.commit()?;
+        Ok(project)
+    }
+
+    pub fn project_dir(&self, pid: &str) -> Result<PathBuf> {
+        self.connection(pid)?;
+        let folder = self.folder(pid)?;
+        for sub in SUBDIRS {
+            dir(folder.join(sub))?;
+        }
+        Ok(folder)
+    }
+
+    pub fn staging_dir(&self, pid: &str) -> Result<PathBuf> {
+        self.connection(pid)?;
+        dir(self.folder(pid)?.join("staging"))
+    }
+
+    pub fn image_path(&self, pid: &str, jid: &str) -> Result<PathBuf> {
+        if self.job(pid, jid)?.mode != "real" {
+            return Err(Error::Invalid(
+                "시뮬레이션은 이미지 파일을 만들지 않습니다.",
+            ));
+        }
+        self.original_path(pid, jid)
+    }
+
+    fn original_path(&self, pid: &str, jid: &str) -> Result<PathBuf> {
+        check_id(jid)?;
+        let path = dir(self.folder(pid)?.join("originals"))?.join(format!("{jid}.png"));
+        file_if_present(&path)?;
+        Ok(path)
+    }
+
+    pub fn reviews(&self, pid: &str, jid: &str) -> Result<Vec<Review>> {
+        let conn = self.connection(pid)?;
+        let mut stmt = conn.prepare(
+            "SELECT r.input_json,r.created_at FROM reviews r
+             JOIN assets a ON r.asset_id=a.id WHERE a.job_id=?1 ORDER BY r.rowid DESC",
+        )?;
+        let mut rows = stmt.query([jid])?;
+        let mut reviews = Vec::new();
+        while let Some(row) = rows.next()? {
+            reviews.push(Review {
+                input: serde_json::from_str(&row.get::<_, String>(0)?)?,
+                created_at: row.get(1)?,
+            });
+        }
+        Ok(reviews)
+    }
+
+    pub fn review_asset(&self, pid: &str, jid: &str, input: ReviewInput) -> Result<Vec<Review>> {
+        input.validate()?;
+        check_file(&self.image_path(pid, jid)?)?;
+        let conn = self.connection(pid)?;
+        let changed = conn.execute(
+            "INSERT INTO reviews(id,asset_id,input_json,created_at)
+             SELECT ?1,a.id,?2,?3 FROM assets a JOIN jobs j ON j.id=a.job_id
+             WHERE j.id=?4 AND j.state='succeeded'",
+            params![id(), serde_json::to_string(&input)?, now(), jid],
+        )?;
+        if changed != 1 {
+            return Err(Error::State);
+        }
+        self.reviews(pid, jid)
+    }
+
+    pub fn list_trends(&self, pid: &str) -> Result<Vec<Trend>> {
+        let conn = self.connection(pid)?;
+        let mut stmt =
+            conn.prepare("SELECT id,input_json,collected_at FROM trends ORDER BY rowid DESC")?;
+        let mut rows = stmt.query([])?;
+        let mut trends = Vec::new();
+        while let Some(row) = rows.next()? {
+            trends.push(Trend {
+                id: row.get(0)?,
+                input: serde_json::from_str(&row.get::<_, String>(1)?)?,
+                collected_at: row.get(2)?,
+            });
+        }
+        Ok(trends)
+    }
+
+    pub fn add_trend(&self, pid: &str, input: TrendInput) -> Result<Vec<Trend>> {
+        input.validate()?;
+        self.connection(pid)?.execute(
+            "INSERT INTO trends(id,input_json,collected_at) VALUES(?1,?2,?3)",
+            params![id(), serde_json::to_string(&input)?, now()],
+        )?;
+        self.list_trends(pid)
+    }
+}

@@ -1,0 +1,15 @@
+[workspace]
+members = ["apps/desktop/src-tauri", "crates/studio", "crates/engine"]
+resolver = "3"
+
+[profile.dev]
+debug = 0
+
+[profile.dev.package.sha2]
+opt-level = 3
+
+[profile.dev.package.gameart-engine]
+opt-level = 1
+
+[profile.release]
+strip = true

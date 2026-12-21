@@ -1,0 +1,416 @@
+use rusqlite::{Connection, OptionalExtension, Row, TransactionBehavior::Immediate, params};
+
+use crate::{
+    Batch, Combo, Error, Job, Output, Result, Snapshot, Studio, check_file, id, now, preview_batch,
+    project,
+};
+
+const JOB_SQL: &str = "
+SELECT j.id, j.batch_id, r.version, r.kind, r.mode, j.view, j.seed_text, j.prompt,
+       r.width, r.height, j.state, j.sequence, j.attempt, j.error, j.created_at, a.output_json,
+       coalesce(json_extract(r.batch_json, '$.trendIds'), '[]'), r.reference_id
+FROM jobs j JOIN recipes r ON r.batch_id=j.batch_id LEFT JOIN assets a ON a.job_id=j.id";
+
+fn read_job(row: &Row<'_>) -> Result<Job> {
+    Ok(Job {
+        id: row.get(0)?,
+        batch_id: row.get(1)?,
+        version: row.get(2)?,
+        kind: row.get(3)?,
+        mode: row.get(4)?,
+        view: row.get(5)?,
+        seed: row.get(6)?,
+        prompt: row.get(7)?,
+        width: row.get(8)?,
+        height: row.get(9)?,
+        state: row.get(10)?,
+        sequence: row.get(11)?,
+        attempt: row.get(12)?,
+        error: row.get(13)?,
+        created_at: row.get(14)?,
+        trend_ids: serde_json::from_str(&row.get::<_, String>(16)?)?,
+        reference_id: row.get(17)?,
+        output: row
+            .get::<_, Option<String>>(15)?
+            .as_deref()
+            .map(serde_json::from_str)
+            .transpose()?,
+    })
+}
+
+fn job(conn: &Connection, jid: &str) -> Result<Job> {
+    let mut stmt = conn.prepare(&format!("{JOB_SQL} WHERE j.id=?1"))?;
+    let mut rows = stmt.query([jid])?;
+    read_job(
+        rows.next()?
+            .ok_or(Error::Invalid("이 프로젝트에 해당 작업이 없습니다."))?,
+    )
+}
+
+fn paused(conn: &Connection) -> Result<bool> {
+    Ok(conn.query_row("SELECT paused FROM projects", [], |r| r.get(0))?)
+}
+
+fn active(conn: &Connection) -> Result<Option<String>> {
+    Ok(conn
+        .query_row(
+            "SELECT id FROM jobs WHERE state IN ('submitting','submitted','running','saving')",
+            [],
+            |r| r.get(0),
+        )
+        .optional()?)
+}
+
+// An interrupted attempt with a known server ID can only continue by reading its history.
+// An ambiguous submission or a terminal failure must not re-enter this path.
+fn pending_recovery(conn: &Connection) -> Result<Option<(String, String, u16)>> {
+    Ok(conn
+        .query_row(
+            "SELECT j.id,t.prompt_id,t.port FROM jobs j JOIN attempts t
+         ON j.id=t.job_id AND j.attempt=t.attempt_no
+         WHERE j.state='needs_review' AND t.finished_at IS NULL AND t.prompt_id IS NOT NULL
+         ORDER BY j.rowid LIMIT 1",
+            [],
+            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+        )
+        .optional()?)
+}
+
+enum Event<'a> {
+    Cancel,
+    Retry,
+    Submitted(&'a str, u16),
+    Resume,
+    Running,
+    Saving,
+    Simulated,
+    Saved(&'a Output),
+    Failed(&'a str, bool),
+}
+
+impl Studio {
+    pub fn snapshot(&self, pid: &str) -> Result<Snapshot> {
+        let mut conn = self.connection(pid)?;
+        let tx = conn.transaction()?;
+        let mut stmt = tx.prepare(&format!("{JOB_SQL} ORDER BY j.rowid"))?;
+        let mut rows = stmt.query([])?;
+        let mut jobs = Vec::new();
+        while let Some(row) = rows.next()? {
+            jobs.push(read_job(row)?);
+        }
+        Ok(Snapshot {
+            project: project(&tx)?,
+            paused: paused(&tx)?,
+            jobs,
+        })
+    }
+
+    pub fn job(&self, pid: &str, jid: &str) -> Result<Job> {
+        job(&self.connection(pid)?, jid)
+    }
+
+    pub fn pause_queue(&self, pid: &str, paused: bool) -> Result<()> {
+        self.connection(pid)?
+            .execute("UPDATE projects SET paused=?1", [paused])?;
+        Ok(())
+    }
+
+    pub fn preview_batch(&self, pid: &str, batch: &Batch) -> Result<Vec<Combo>> {
+        let combos = preview_batch(batch)?;
+        let conn = self.connection(pid)?;
+        if let Some(rid) = &batch.reference_id {
+            self.checked_reference(&conn, pid, rid)?;
+        }
+        Ok(combos)
+    }
+
+    pub fn enqueue_batch(&self, pid: &str, batch: Batch) -> Result<()> {
+        let combos = preview_batch(&batch)?;
+        if !combos.iter().any(|c| c.selected) {
+            return Err(Error::Invalid("한 조합 이상 선택하세요."));
+        }
+        let json = serde_json::to_string(&batch)?;
+        let mut conn = self.connection(pid)?;
+        let tx = conn.transaction_with_behavior(Immediate)?;
+        let existing: Option<String> = tx
+            .query_row(
+                "SELECT batch_json FROM recipes WHERE batch_id=?1",
+                [&batch.batch_id],
+                |r| r.get(0),
+            )
+            .optional()?;
+        if let Some(previous) = existing {
+            return if previous == json {
+                Ok(())
+            } else {
+                Err(Error::Invalid(
+                    "이미 사용한 일괄 작업 번호입니다. 새 작업으로 등록하세요.",
+                ))
+            };
+        }
+        if let Some(rid) = &batch.reference_id {
+            self.checked_reference(&tx, pid, rid)?;
+        }
+        let matched = tx.query_row(
+            "SELECT count(*) FROM trends t JOIN json_each(?1, '$.trendIds') i ON t.id=i.value",
+            [&json],
+            |row| row.get::<_, usize>(0),
+        )?;
+        if matched != batch.trend_ids.len() {
+            return Err(Error::Invalid(
+                "이 프로젝트에 등록한 트렌드만 사용할 수 있습니다.",
+            ));
+        }
+        let rows = tx.execute(
+            "INSERT INTO recipes(batch_id,version,mode,kind,width,height,batch_json)
+             SELECT ?1,version,?2,?3,?4,?5,?6 FROM style_revisions WHERE version=?7 AND project_id=?8",
+            params![batch.batch_id, batch.mode, batch.kind, batch.width, batch.height, json, batch.version, pid],
+        )?;
+        if rows != 1 {
+            return Err(Error::Invalid("이 프로젝트에 해당 스타일 버전이 없습니다."));
+        }
+        let created_at = now();
+        for c in combos.into_iter().filter(|c| c.selected) {
+            tx.execute(
+                "INSERT INTO jobs(id,batch_id,ordinal,view,seed_text,prompt,created_at)
+                 VALUES(?1,?2,?3,?4,?5,?6,?7)",
+                params![
+                    id(),
+                    batch.batch_id,
+                    c.index,
+                    c.view,
+                    c.seed,
+                    c.prompt,
+                    created_at
+                ],
+            )?;
+        }
+        tx.commit()?;
+        Ok(())
+    }
+
+    /// Commit the attempt and deterministic output prefix before a worker may do any I/O.
+    pub fn claim_next(&self, pid: &str, allow_real: bool) -> Result<Option<Job>> {
+        let mut conn = self.connection(pid)?;
+        let tx = conn.transaction_with_behavior(Immediate)?;
+        if paused(&tx)? || active(&tx)?.is_some() || pending_recovery(&tx)?.is_some() {
+            return Ok(None);
+        }
+        let next: Option<String> = tx
+            .query_row(
+                "SELECT id FROM jobs WHERE state='queued' ORDER BY rowid LIMIT 1",
+                [],
+                |r| r.get(0),
+            )
+            .optional()?;
+        let Some(jid) = next else { return Ok(None) };
+        let mut job = job(&tx, &jid)?;
+        if job.mode == "real" && !allow_real {
+            return Ok(None);
+        }
+        job.state = "submitting".to_owned();
+        job.sequence += 1;
+        job.attempt += 1;
+        tx.execute(
+            "UPDATE jobs SET state=?1,sequence=?2,attempt=?3 WHERE id=?4 AND state='queued'",
+            params![job.state, job.sequence, job.attempt, jid],
+        )?;
+        tx.execute(
+            "INSERT INTO attempts(id,job_id,attempt_no,output_prefix,started_at) VALUES(?1,?2,?3,?4,?5)",
+            params![id(), jid, job.attempt, format!("gameart/{jid}_{}", job.attempt), now()],
+        )?;
+        tx.commit()?;
+        Ok(Some(job))
+    }
+
+    pub fn cancel_job(&self, pid: &str, jid: &str) -> Result<()> {
+        self.transition(pid, jid, Event::Cancel)
+    }
+
+    pub fn retry_job(&self, pid: &str, jid: &str) -> Result<()> {
+        self.transition(pid, jid, Event::Retry)
+    }
+
+    pub fn submitted(&self, pid: &str, jid: &str, prompt_id: &str, port: u16) -> Result<()> {
+        if prompt_id.is_empty()
+            || prompt_id.len() > 256
+            || port == 0
+            || !prompt_id
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
+        {
+            return Err(Error::Invalid("생성 서버의 응답 번호와 포트를 확인하세요."));
+        }
+        self.transition(pid, jid, Event::Submitted(prompt_id, port))
+    }
+
+    pub fn resume(&self, pid: &str, jid: &str) -> Result<()> {
+        self.transition(pid, jid, Event::Resume)
+    }
+
+    pub fn running(&self, pid: &str, jid: &str) -> Result<()> {
+        self.transition(pid, jid, Event::Running)
+    }
+
+    pub fn saving(&self, pid: &str, jid: &str) -> Result<()> {
+        self.transition(pid, jid, Event::Saving)
+    }
+
+    pub fn simulated(&self, pid: &str, jid: &str) -> Result<()> {
+        self.transition(pid, jid, Event::Simulated)
+    }
+
+    pub fn succeed(&self, pid: &str, jid: &str, output: Output) -> Result<()> {
+        let path = self.image_path(pid, jid)?;
+        check_file(&path)?;
+        if path.metadata()?.len() == 0 {
+            return Err(Error::Invalid("결과 파일이 비어 있습니다."));
+        }
+        self.transition(pid, jid, Event::Saved(&output))
+    }
+
+    pub fn fail(&self, pid: &str, jid: &str, error: &str, uncertain: bool) -> Result<()> {
+        self.transition(pid, jid, Event::Failed(error, uncertain))
+    }
+
+    fn transition(&self, pid: &str, jid: &str, event: Event<'_>) -> Result<()> {
+        let mut conn = self.connection(pid)?;
+        let tx = conn.transaction_with_behavior(Immediate)?;
+        let job = job(&tx, jid)?;
+        let real = job.mode == "real";
+        let mut error = None;
+        let mut resume_after_pause = false;
+        let next = match (job.state.as_str(), event) {
+            ("queued", Event::Cancel) => "cancelled",
+            ("failed", Event::Retry) => {
+                if let Some(rid) = &job.reference_id {
+                    self.checked_reference(&tx, pid, rid)?;
+                }
+                "queued"
+            }
+            ("submitting", Event::Submitted(prompt_id, port)) if real => {
+                tx.execute(
+                    "UPDATE attempts SET prompt_id=?1,port=?2 WHERE job_id=?3 AND attempt_no=?4",
+                    params![prompt_id, port, jid, job.attempt],
+                )?;
+                "submitted"
+            }
+            ("needs_review", Event::Resume)
+                if !paused(&tx)?
+                    && active(&tx)?.is_none()
+                    && pending_recovery(&tx)?.is_some_and(|(id, _, _)| id == jid) =>
+            {
+                "submitted"
+            }
+            ("submitted", Event::Running) => "running",
+            ("submitted" | "running", Event::Saving) => "saving",
+            ("submitting", Event::Simulated) if !real => "simulated",
+            ("saving", Event::Saved(output)) if real => {
+                output.validate(&job)?;
+                tx.execute(
+                    "INSERT INTO assets(id,job_id,relative_path,output_json,created_at)
+                     VALUES(?1,?2,?3,?4,?5)",
+                    params![
+                        id(),
+                        jid,
+                        format!("originals/{jid}.png"),
+                        serde_json::to_string(output)?,
+                        now()
+                    ],
+                )?;
+                "succeeded"
+            }
+            (
+                "submitting" | "submitted" | "running" | "saving",
+                Event::Failed(message, uncertain),
+            ) => {
+                error = Some(message);
+                // Never retry a POST. Only allow a user to continue reading a known prompt
+                // after the server is back or local storage is available again.
+                resume_after_pause = uncertain
+                    && job.state != "submitting"
+                    && (message.contains("SERVER_OFFLINE")
+                        || (job.state == "saving" && message.contains("STORAGE_FULL")));
+                if resume_after_pause {
+                    tx.execute("UPDATE projects SET paused=1", [])?;
+                }
+                if uncertain { "needs_review" } else { "failed" }
+            }
+            _ => return Err(Error::State),
+        };
+        tx.execute(
+            "UPDATE jobs SET state=?1,sequence=sequence+1,error=?2 WHERE id=?3",
+            params![next, error, jid],
+        )?;
+        if !resume_after_pause
+            && matches!(next, "succeeded" | "simulated" | "failed" | "needs_review")
+        {
+            tx.execute(
+                "UPDATE attempts SET finished_at=?1,error=?2 WHERE job_id=?3 AND attempt_no=?4",
+                params![now(), error, jid, job.attempt],
+            )?;
+        }
+        tx.commit()?;
+        Ok(())
+    }
+
+    pub fn recoverable(&self, pid: &str) -> Result<Option<(Job, String, u16)>> {
+        let mut conn = self.connection(pid)?;
+        let tx = conn.transaction()?;
+        if !paused(&tx)?
+            && active(&tx)?.is_none()
+            && let Some((jid, prompt_id, port)) = pending_recovery(&tx)?
+        {
+            return Ok(Some((job(&tx, &jid)?, prompt_id, port)));
+        }
+        Ok(None)
+    }
+
+    pub(super) fn recover(&self, pid: &str) -> Result<()> {
+        let mut conn = self.connection(pid)?;
+        if let Some(jid) = active(&conn)? {
+            let tx = conn.transaction_with_behavior(Immediate)?;
+            let job = job(&tx, &jid)?;
+            let (state, error) = if job.mode == "simulation" {
+                ("queued", None)
+            } else if job.state == "submitting" {
+                tx.execute("UPDATE projects SET paused=1", [])?;
+                (
+                    "needs_review",
+                    Some("SUBMIT_UNKNOWN · 제출 여부를 확인하세요."),
+                )
+            } else {
+                (
+                    "needs_review",
+                    Some("중단된 작업입니다. 서버 이력 확인을 기다립니다."),
+                )
+            };
+            tx.execute(
+                "UPDATE jobs SET state=?1,error=?2,sequence=sequence+1 WHERE id=?3",
+                params![state, error, jid],
+            )?;
+            if job.state == "submitting" {
+                tx.execute(
+                    "UPDATE attempts SET finished_at=?1,error='INTERRUPTED' WHERE job_id=?2 AND attempt_no=?3",
+                    params![now(), jid, job.attempt],
+                )?;
+            }
+            tx.commit()?;
+        }
+        let mut stmt = conn.prepare("SELECT id FROM jobs WHERE state='succeeded'")?;
+        let ids = stmt
+            .query_map([], |row| row.get::<_, String>(0))?
+            .collect::<rusqlite::Result<Vec<_>>>()?;
+        for jid in ids {
+            let path = self.original_path(pid, &jid)?;
+            if !path.try_exists()? || path.metadata()?.len() == 0 {
+                conn.execute(
+                    "UPDATE jobs SET state='needs_review',sequence=sequence+1,
+                     error='OUTPUT_MISSING · 원본 파일을 확인하세요.' WHERE id=?1",
+                    [jid],
+                )?;
+            }
+        }
+        Ok(())
+    }
+}

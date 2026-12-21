@@ -1,0 +1,19 @@
+[package]
+name = "gameart-engine"
+edition = "2024"
+version = "0.1.0"
+publish = false
+
+[dependencies]
+gameart-studio = { path = "../studio" }
+anyhow = "1"
+base64 = "0.22"
+dirs = "7"
+fs2 = "0.4"
+image = { version = "0.25", default-features = false, features = ["png", "jpeg", "webp"] }
+reqwest = { version = "0.13", default-features = false, features = ["blocking", "json", "multipart"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+sha2 = "0.10"
+tempfile = "3"
+uuid = { version = "1", features = ["v4"] }

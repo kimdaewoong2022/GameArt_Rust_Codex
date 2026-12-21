@@ -1,0 +1,204 @@
+import { useEffect, useRef, useState } from "react";
+import {
+  AlertCircle, ArrowLeft, Cpu, FolderOpen, GalleryHorizontalEnd, Layers3, ListVideo, LoaderCircle,
+  Palette, Plus, SlidersHorizontal, WandSparkles, X,
+} from "lucide-react";
+import { api, type Batch, type Diagnosis, type Job, type Project, type ProjectInput, type Settings, type Snapshot } from "./api";
+import { newDraft, pending, reuseDraft, successful, type Draft } from "./plan";
+import { Welcome, Brand, ProjectForm } from "./ProjectForm";
+import { Diagnostics, generationStatus } from "./Diagnostics";
+import { Workshop } from "./Workshop";
+import { Gallery, Queue } from "./Results";
+import { Viewer } from "./Viewer";
+
+const pages = {
+  studio: ["작업실", WandSparkles], queue: ["작업 대기열", ListVideo], gallery: ["이미지 검수", GalleryHorizontalEnd],
+  style: ["프로젝트 설정", Palette], settings: ["환경 점검", SlidersHorizontal], create: ["새 프로젝트", Plus],
+} as const;
+type Page = keyof typeof pages;
+const nav = ["studio", "queue", "gallery", "style", "settings"] as const;
+
+function Sidebar({ projects, snapshot, diagnostic, running, busy, page, navigate, switchTo }: {
+  projects: Project[]; snapshot: Snapshot; diagnostic: Diagnosis | null; running: boolean; busy: boolean;
+  page: Page; navigate: (page: Page) => void; switchTo: (project: Project) => void;
+}) {
+  const { project, jobs } = snapshot;
+  return <aside className="sidebar">
+    <Brand />
+    <div className="project-picker">
+      <FolderOpen />
+      <select disabled={busy} aria-label="프로젝트 전환" value={project.id} onChange={e => {
+        const next = projects.find(p => p.id === e.target.value);
+        if (next) switchTo(next);
+      }}>
+        {projects.map(p => <option key={p.id} value={p.id}>{p.name}</option>)}
+      </select>
+    </div>
+    <button className="new-project" onClick={() => navigate("create")} disabled={busy}><Plus />새 프로젝트</button>
+    <nav>
+      {nav.map(key => {
+        const [title, Icon] = pages[key];
+        const count = key === "queue" ? jobs.filter(pending).length : key === "gallery" ? jobs.filter(successful).length : 0;
+        return <button key={key} aria-current={page === key ? "page" : undefined} disabled={busy}
+          onClick={() => navigate(key)}><Icon />{title}{count > 0 && <b>{count}</b>}</button>;
+      })}
+    </nav>
+    <button className="engine" onClick={() => navigate("settings")} disabled={busy}>
+      <span className="flex"><Cpu />FLUX.2 Klein 4B</span>
+      <small className={running ? "" : diagnostic?.ready && diagnostic.editReady ? "ok" : "warn"}>
+        <i />{running ? "환경 확인 중" : generationStatus(diagnostic)}
+      </small>
+    </button>
+  </aside>;
+}
+
+export default function App() {
+  const [projects, setProjects] = useState<Project[]>();
+  const [snapshot, setSnapshot] = useState<Snapshot>();
+  const [settings, setSettings] = useState<Settings>();
+  const [diagnosis, setDiagnosis] = useState<Diagnosis | null>(null);
+  const [checking, setChecking] = useState(false);
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState("");
+  const [pollError, setPollError] = useState("");
+  const [page, setPage] = useState<Page>("studio");
+  const [draft, setDraft] = useState<Draft>();
+  const otherDraft = useRef<Draft | undefined>(undefined);
+  const [viewer, open] = useState<Job>();
+  const [revision, setRevision] = useState(0);
+  const lock = useRef(false);
+  const epoch = useRef(0);
+  const project = snapshot?.project;
+
+  function navigate(next: Page) {
+    setPage(next); setError("");
+    document.querySelector(".content")?.scrollTo?.(0, 0);
+  }
+
+  async function diagnose(data: Settings) {
+    setChecking(true); setError(""); setDiagnosis(null);
+    try {
+      const report = await api.diagnose(data);
+      setDiagnosis(report); setSettings(report.settings);
+    } catch (e) { setError(String(e)); } finally { setChecking(false); }
+  }
+
+  async function load(selected: Project) {
+    const next = await api.snapshot(selected.id);
+    setSnapshot(next); setDraft(newDraft(next.project)); otherDraft.current = undefined;
+    try { localStorage.setItem("projectId", selected.id); } catch { /* Optional WebView preference. */ }
+    setPollError(""); navigate("studio");
+  }
+
+  async function transact(task: () => Promise<void>) {
+    if (lock.current) return;
+    lock.current = true; ++epoch.current; setBusy(true); setError("");
+    try { await task(); } catch (e) { setError(String(e)); }
+    finally { lock.current = false; setBusy(false); }
+  }
+
+  useEffect(() => {
+    if (!("__TAURI_INTERNALS__" in window)) {
+      setError("데스크톱 연결이 필요합니다. 프로젝트 폴더에서 npm --prefix apps/desktop run tauri -- dev로 실행하세요.");
+      return;
+    }
+    void api.settings().then(data => { setSettings(data); return diagnose(data); }).catch(e => setError(String(e)));
+    void transact(async () => {
+      const items = await api.projects();
+      setProjects(items);
+      let last: string | null = null;
+      try { last = localStorage.getItem("projectId"); } catch { /* Continue with the first project. */ }
+      if (items.length) await load(items.find(p => p.id === last) ?? items[0]);
+    });
+  }, []);
+
+  // A poll started before an action cannot overwrite a newer action result.
+  useEffect(() => {
+    if (!project) return;
+    let fetching = false;
+    let active = true;
+    const timer = window.setInterval(async () => {
+      if (fetching || lock.current) return;
+      const request = epoch.current;
+      fetching = true;
+      try {
+        const next = await api.snapshot(project.id);
+        if (active && request === epoch.current) { setSnapshot(next); setPollError(""); }
+      } catch (e) {
+        if (active && request === epoch.current) setPollError(String(e));
+      } finally { fetching = false; }
+    }, 750);
+    return () => { active = false; clearInterval(timer); };
+  }, [project?.id]);
+
+  const save = (input: ProjectInput) => transact(async () => {
+    if (project && page === "style") {
+      const updated = await api.save(project.id, input);
+      setProjects(list => list?.map(p => p.id === project.id ? updated : p));
+      setSnapshot(current => current && { ...current, project: updated });
+      if (draft) setDraft({ ...draft, version: updated.version });
+      if (otherDraft.current) otherDraft.current.version = updated.version;
+      navigate("studio");
+    } else {
+      const created = await api.create(input);
+      setProjects(list => [created, ...(list ?? [])]);
+      await load(created);
+    }
+  });
+  const submit = (batch: Batch) => transact(async () => {
+    const result = await api.enqueue(project!.id, batch);
+    setSnapshot(result); setDraft(current => current && { ...current, batchId: crypto.randomUUID() });
+    navigate("queue");
+  });
+  const reuse = (job: Job) => {
+    if (draft && draft.kind !== job.kind) otherDraft.current = draft;
+    setDraft(reuseDraft(job)); open(undefined); navigate("studio");
+  };
+  const report = settings ? <Diagnostics saved={settings} diagnosis={diagnosis} busy={checking} run={diagnose} /> :
+    <div className="placeholder">설정을 불러오는 중입니다.</div>;
+  const alert = (error || pollError) && <div className="error-box flex" role="alert"><AlertCircle />
+    <div>{error || pollError}</div>
+    <button className="icon" onClick={() => { setError(""); setPollError(""); }} aria-label="알림 닫기"><X /></button>
+  </div>;
+  if (!projects || (projects.length > 0 && !snapshot)) return <main className="placeholder boot">
+    <Brand />{error ? <><p role="alert">{error}</p><button className="outline" onClick={() => location.reload()}>다시 시도</button></> : <LoaderCircle className="spin" />}
+  </main>;
+  if (!snapshot || !project || !draft) return <>
+    {page === "settings" ? <main className="content"><div className="inner">
+      <button className="outline" onClick={() => navigate("studio")}><ArrowLeft />프로젝트 만들기로 돌아가기</button>{report}
+    </div></main> : <Welcome settings={() => navigate("settings")} busy={busy} onSave={save} />}
+    {alert}
+  </>;
+  const results = { snapshot, open, workshop: () => navigate("studio") };
+  return <div className="app">
+    <Sidebar projects={projects} snapshot={snapshot} diagnostic={diagnosis} running={checking} busy={busy}
+      page={page} navigate={navigate} switchTo={p => void transact(() => load(p))} />
+    <main className="content">
+      <div className="inner">
+        <header className="row page-title">
+          <h1>{pages[page][0]}</h1>
+          <div className="flex context"><Layers3 /><span>{project.name}</span><span className="tag">스타일 v{project.version}</span></div>
+        </header>
+        {page === "studio" && <Workshop key={project.id + draft.kind} project={project} draft={draft} setDraft={setDraft}
+          switchKind={kind => {
+            if (kind === draft.kind) return;
+            const next = otherDraft.current ?? newDraft(project, kind);
+            otherDraft.current = draft; setDraft(next);
+          }}
+          ready={draft.referenceId ? !!diagnosis?.editReady : !!diagnosis?.ready} paused={snapshot.paused}
+          busy={busy} settings={() => navigate("settings")} onSubmit={submit} />}
+        {page === "queue" && <Queue {...results} busy={busy} reuse={reuse}
+          perform={request => void transact(async () => setSnapshot(await request()))} />}
+        {page === "gallery" && <Gallery {...results} revision={revision} />}
+        {(page === "style" || page === "create") && <div className="panel project-edit">
+          <ProjectForm key={page} project={page === "style" ? project : undefined}
+            busy={busy} onSave={save} onCancel={results.workshop} />
+        </div>}
+        {page === "settings" && report}
+      </div>
+    </main>
+    {alert}
+    {viewer && <Viewer job={viewer} snapshot={snapshot} reuse={() => reuse(viewer)}
+      close={() => open(undefined)} changed={() => setRevision(i => i + 1)} />}
+  </div>;
+}
