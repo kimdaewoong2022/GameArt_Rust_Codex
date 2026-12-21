@@ -43,11 +43,29 @@ pub(crate) fn assess(
         }
     } else {
         let (top, height, _) = silhouette(&im)?;
-        if !silhouette(&out).is_ok_and(|(t, l, _)| {
-            t.abs_diff(top * h / im.height()) < h / 20
-                && l.abs_diff(height * h / im.height()) < h / 20
-        }) {
+        let Ok((y, len, _)) = silhouette(&out) else {
+            return Ok(Some("전신 윤곽 확인 필요"));
+        };
+        if y.abs_diff(top * h / im.height()) >= h / 20
+            || len.abs_diff(height * h / im.height()) >= h / 20
+        {
             return Ok(Some("전신 위치 또는 크기 차이"));
+        }
+        // The left profile may hide a weapon carried in the far (right) hand.
+        let profile = j.view.contains("profile");
+        if let Some(a) = lowered(&im, top, height)
+            && (!profile || a.patch.x >= 500)
+        {
+            let Some(b) = lowered(&out, y, len) else {
+                return Ok(Some("하단 무기 형태 확인 필요"));
+            };
+            if profile && a.grip && !b.grip {
+                return Ok(Some("측면 손과 자루의 연결 확인 필요"));
+            }
+            let changed_side = (a.patch.x < 500) != (b.patch.x < 500);
+            if !profile && changed_side != j.mirror_rear {
+                return Ok(Some("하단 무기 좌우 불일치"));
+            }
         }
         if j.mirror_rear
             && let [a] = props(&im)?.as_slice()
@@ -141,6 +159,88 @@ pub fn props(im: &RgbImage) -> Result<Vec<gameart_studio::RearPatch>> {
     Ok(result)
 }
 
+// Look inwards from the paper edge. A lowered weapon has a narrow shaft
+// separated from the legs and a much wider head by the boot.
+#[derive(Clone, Copy)]
+struct LowerWeapon {
+    patch: gameart_studio::RearPatch,
+    grip: bool,
+}
+
+fn lowered(im: &RgbImage, top: u32, height: u32) -> Option<LowerWeapon> {
+    let (w, h) = im.dimensions();
+    let bg = im.get_pixel(0, 0);
+    let mut found = None;
+    for right in [false, true] {
+        let span = |pct: u32| {
+            let y = top + height * pct / 100;
+            let mut ink = (0..w / 2).filter(|&i| {
+                let p = im.get_pixel(if right { w - 1 - i } else { i }, y);
+                (0..3).any(|k| p[k].abs_diff(bg[k]) > 55)
+            });
+            let a = ink.next()?;
+            let mut b = a;
+            for x in ink {
+                if x - b > w / 50 {
+                    return Some((a, b + 1));
+                }
+                b = x;
+            }
+            None
+        };
+        let shaft: Vec<_> = (68..82)
+            .filter_map(span)
+            .filter(|&(a, b)| b < w * 35 / 100 && (w / 80..=w / 18).contains(&(b - a)))
+            .collect();
+        if shaft.len() < 11 {
+            continue;
+        }
+        let head: Vec<_> = (87..98)
+            .filter_map(span)
+            .filter(|&(a, b)| b < w * 36 / 100 && b - a > w / 11)
+            .collect();
+        if head.len() < 5 {
+            continue;
+        }
+        let a = head.iter().map(|p| p.0).min()?.saturating_sub(w / 60);
+        let b = head.iter().chain(&shaft).map(|p| p.1).max()? + w / 60;
+        let y = top + height * 71 / 100;
+        let patch = gameart_studio::RearPatch {
+            x: if right { w - b } else { a } * 1000 / w,
+            y: y * 1000 / h,
+            w: (b - a) * 1000 / w,
+            h: ((top + height + h / 40).min(h) - y) * 1000 / h,
+        };
+        if found.is_some() || !patch.valid() {
+            return None;
+        }
+        // Extrapolate the shaft to thigh height. Compare only when the source
+        // shows a light warm hand there. Gloves and other palettes are inconclusive.
+        let grip = match (span(69), span(80)) {
+            (Some((a, b)), Some((c, d))) => {
+                let u = (a + b) as i64 / 2;
+                let v = (c + d) as i64 / 2;
+                let mut count = 0;
+                for pct in 52..=59 {
+                    let center = (u + (u - v) * (69 - pct) / 11).clamp(0, w as i64 - 1) as u32;
+                    let y = top + height * pct as u32 / 100;
+                    for i in center.saturating_sub(w / 24)..(center + w / 24).min(w) {
+                        let [r, g, b] = im.get_pixel(if right { w - 1 - i } else { i }, y).0;
+                        if r > 190 && b > 103 && r.saturating_sub(g) > 18 && g.saturating_sub(b) > 5
+                        {
+                            count += 1;
+                        }
+                    }
+                }
+                count > w / 16
+            }
+            _ => false,
+        };
+        found = Some(LowerWeapon { patch, grip });
+    }
+    found
+}
+
 pub fn plan(studio: &Studio, pid: &str, rid: &str, version: u32, seed: u64) -> Result<Vec<Batch>> {
     let (source, bytes) = crate::reference::checked(studio, pid, rid)?;
     let inherited = source
@@ -164,6 +264,7 @@ pub fn plan(studio: &Studio, pid: &str, rid: &str, version: u32, seed: u64) -> R
     );
 
     let gear = props(&im)?;
+    let low = lowered(&im, top, height).map(|v| v.patch);
     let mut batches = Vec::new();
     for face in [false, true] {
         let views = [
@@ -185,6 +286,17 @@ pub fn plan(studio: &Studio, pid: &str, rid: &str, version: u32, seed: u64) -> R
             }
             if gameart_studio::rear_aspect_fits(w, h, ow, oh) {
                 b["rearPatches"] = json!(gear);
+            }
+        }
+        if !face
+            && gear.is_empty()
+            && let Some(prop) = low
+            && !inherited.contains_key("weapon")
+            && !inherited.contains_key("weaponSide")
+        {
+            b["locks"] = json!({"weapon":"one long-handled weapon with the same broad blade pointing DOWN next to the boot, handle held at thigh level in the foreground fist, other hand empty","weaponSide":if prop.x<500 {"right hand"} else {"left hand"}});
+            if gameart_studio::rear_aspect_fits(w, h, ow, oh) {
+                b["rearPatches"] = json!([prop]);
             }
         }
         let batch = serde_json::from_value(b)?;
@@ -214,4 +326,45 @@ fn separate_props_include_tips_above_head_and_detect_duplicates() {
         assert!(regions[i].y < 80);
         assert_eq!(regions[i].x > 500, i == 1);
     }
+}
+
+#[test]
+fn lowered_weapon_requires_both_a_thin_shaft_and_broad_head_on_one_side() {
+    let mut im = RgbImage::from_pixel(400, 600, image::Rgb([250; 3]));
+    let dark = image::Rgb([30; 3]);
+    for y in 50..550 {
+        for x in 140..260 {
+            im.put_pixel(x, y, dark);
+        }
+    }
+    assert!(lowered(&im, 50, 500).is_none());
+    for y in 300..530 {
+        for x in 330..340 {
+            im.put_pixel(x, y, dark);
+        }
+    }
+    assert!(lowered(&im, 50, 500).is_none());
+    for y in 480..547 {
+        for x in 305..376 {
+            im.put_pixel(x, y, dark);
+        }
+    }
+    assert!(!lowered(&im, 50, 500).unwrap().grip);
+    for y in 310..345 {
+        for x in 325..345 {
+            im.put_pixel(x, y, image::Rgb([233, 195, 170]));
+        }
+    }
+    assert!(lowered(&im, 50, 500).unwrap().grip);
+    let a = lowered(&im, 50, 500).unwrap().patch;
+    assert!(a.x > 500 && a.x + a.w >= 940 && a.y + a.h >= 911);
+    let mirror = image::imageops::flip_horizontal(&im);
+    let b = lowered(&mirror, 50, 500).unwrap().patch;
+    assert!(b.x < 500 && b.w == a.w);
+    for (x, y, p) in mirror.enumerate_pixels() {
+        if *p == dark {
+            im.put_pixel(x, y, dark);
+        }
+    }
+    assert!(lowered(&im, 50, 500).is_none());
 }
