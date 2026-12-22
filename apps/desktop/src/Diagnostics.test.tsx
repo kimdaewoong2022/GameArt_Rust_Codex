@@ -24,6 +24,19 @@ const report: Diagnosis = {
     elapsedMs: 2530, detail: "저장 완료" }],
 };
 
+it("keeps real trials disabled until the user explicitly repairs invalid settings", () => {
+  const run = vi.fn(), test = vi.fn();
+  render(<Diagnostics saved={report.settings} diagnosis={{ ...report, status: "SETTINGS_INVALID",
+    ready: false, editReady: false, server: null, fingerprint: "" }}
+    busy={false} run={run} testGeneration={test} />);
+  expect(screen.getByRole("alert").textContent).toContain("기존 설정을 별도로 보관");
+  fireEvent.click(screen.getByRole("button", { name: "실제 1장 시험하기" }));
+  expect(test).not.toHaveBeenCalled();
+  expect(run).not.toHaveBeenCalled();
+  fireEvent.click(screen.getByRole("button", { name: "저장하고 다시 점검" }));
+  expect(run).toHaveBeenCalledExactlyOnceWith(report.settings);
+});
+
 it("separates local and server devices, unavailable readings and historical trials", () => {
   const test = vi.fn();
   render(<Diagnostics saved={report.settings} diagnosis={report} run={vi.fn()} testGeneration={test} busy={false} />);

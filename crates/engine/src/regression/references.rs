@@ -357,20 +357,35 @@ fn verify_recovery(transform: Option<fn(&mut Batch)>) {
 
 #[test]
 fn style_upload_verifies_each_file_and_keeps_content_and_style_separate() {
-    for variant in ["style only", "content and style", "same file", "tampered"] {
+    for variant in [
+        "style only",
+        "content and style",
+        "same file",
+        "tampered",
+        "pair",
+        "pair with content",
+        "pair with shared background",
+        "pair swatches",
+        "pair tampered",
+    ] {
         let folder = tempfile::tempdir().unwrap();
         let (engine, pid, mut batch) = project(folder.path());
         let db = &engine.studio;
+        let swatches = variant == "pair swatches";
         let register = |size| {
-            let data = fixture(DynamicImage::new_rgb8(size, size), ImageFormat::Png);
+            let image =
+                image::RgbImage::from_fn(size, size, |x, y| Rgb([x as u8, y as u8, size as u8]));
+            let data = fixture(image.into(), ImageFormat::Png);
             import_reference(db, &pid, "private.png", &data, true)
                 .unwrap()
                 .id
         };
         let style = register(32);
+        let secondary = variant.starts_with("pair").then(|| register(48));
         batch.reference_id = match variant {
-            "style only" => None,
+            "style only" | "pair" => None,
             "same file" => Some(style.clone()),
+            "pair with shared background" | "pair swatches" => secondary.clone(),
             _ => Some(register(64)),
         };
         batch.version = db
@@ -382,6 +397,9 @@ fn style_upload_verifies_each_file_and_keeps_content_and_style_separate() {
                     aspect: "1:1".into(),
                     style: gameart_studio::Style {
                         style_reference_id: Some(style.clone()),
+                        secondary_style_reference_id: secondary.clone(),
+                        use_style_swatches: swatches,
+                        palette_strength: if secondary.is_some() { 63 } else { 0 },
                         ..db.style_at(&pid, 1).unwrap()
                     },
                 },
@@ -408,27 +426,55 @@ fn style_upload_verifies_each_file_and_keeps_content_and_style_separate() {
         let client = Local::new(port).unwrap();
         let mut unknown = false;
         let run = Run::new(db, &pid, &job, port, false);
-        if variant == "tampered" {
-            fs::write(db.reference_path(&pid, &style).unwrap(), b"changed").unwrap();
+        if variant.ends_with("tampered") {
+            fs::write(
+                db.reference_path(&pid, secondary.as_ref().unwrap_or(&style))
+                    .unwrap(),
+                b"changed",
+            )
+            .unwrap();
             drop(listener);
             let err = client.submit(&run, content, &mut unknown).unwrap_err();
             assert!(err.to_string().contains("HASH_MISMATCH"));
             assert!(!unknown);
             continue;
         }
-        let files: Vec<_> = job
-            .reference_ids()
-            .map(|rid| {
-                (
-                    format!("{rid}.png"),
-                    reference::checked(db, &pid, rid).unwrap().1,
-                )
-            })
-            .collect();
+        let mut files = Vec::new();
+        if let Some(rid) = job.reference_id.as_deref() {
+            files.push((
+                format!("{rid}.png"),
+                reference::checked(db, &pid, rid).unwrap().1,
+            ));
+        }
+        let style_name = |id: &str| {
+            if swatches {
+                swatch_upload_id(id)
+            } else {
+                id.to_owned()
+            }
+        };
+        for rid in job.style_reference_ids() {
+            let id = style_name(rid);
+            if job.reference_id.as_deref() != Some(&id) {
+                let bytes = reference::checked(db, &pid, rid).unwrap().1;
+                let data = if swatches {
+                    crate::swatches::prepare(&bytes).unwrap()
+                } else {
+                    bytes
+                };
+                files.push((format!("{id}.png"), data));
+            }
+        }
         assert_eq!(
             files.len(),
-            if variant == "content and style" { 2 } else { 1 }
+            match variant {
+                "pair with content" | "pair swatches" => 3,
+                "content and style" | "pair" | "pair with shared background" => 2,
+                _ => 1,
+            }
         );
+        let style = style_name(&style);
+        let secondary = secondary.as_deref().map(style_name);
         let expected = job.clone();
         let server = thread::spawn(move || {
             for (name, png) in files {
@@ -457,19 +503,126 @@ fn style_upload_verifies_each_file_and_keeps_content_and_style_separate() {
                 body["prompt"][node]["inputs"]["image"],
                 format!("gameart/{style}.png")
             );
+            if let Some(secondary) = secondary {
+                let slot = if expected.reference_id.is_some() {
+                    "87"
+                } else {
+                    "82"
+                };
+                assert_eq!(
+                    body["prompt"][slot]["inputs"]["image"],
+                    format!("gameart/{secondary}.png")
+                );
+                assert_eq!(
+                    body["extra_data"]["gameart_composite"],
+                    graph_hash_for_job(&expected)
+                );
+                assert_eq!(expected.palette_strength, 63);
+            }
             reply(
                 socket,
                 json!({"prompt_id":body["prompt_id"],"node_errors":{}}),
             );
+            if variant == "pair" {
+                let id = body["prompt_id"].as_str().unwrap();
+                let filename = format!("{}_{}_00001_.png", expected.id, expected.attempt);
+                for _ in 0..2 {
+                    let socket = listener.accept().unwrap().0;
+                    let (route, _) = request(&socket);
+                    assert!(route.starts_with(&format!("GET /history/{id} ")));
+                    reply(
+                        socket,
+                        json!({id:{
+                            "prompt":[0,id,body["prompt"],body["extra_data"]],
+                            "status":{"completed":true,"status_str":"success"},
+                            "outputs":{"9":{"images":[{"type":"output","subfolder":"gameart","filename":filename}]}}
+                        }}),
+                    );
+                }
+            }
         });
-        assert!(
-            client
-                .submit(&run, content, &mut unknown)
-                .unwrap()
-                .is_some()
-        );
+        let prompt = client.submit(&run, content, &mut unknown).unwrap().unwrap();
+        if variant == "pair" {
+            db.submitted(&pid, &job.id, &prompt, port).unwrap();
+            let mut changed = job.clone();
+            changed.palette_strength -= 1;
+            let other = Run::new(db, &pid, &changed, port, false);
+            let err = client
+                .monitor(&other, &prompt, &mut true, None)
+                .unwrap_err();
+            assert!(err.to_string().contains("SUBMIT_UNKNOWN"));
+            assert_eq!(
+                client
+                    .monitor(&run, &prompt, &mut unknown, None)
+                    .unwrap()
+                    .unwrap(),
+                format!("{}_{}_00001_.png", job.id, job.attempt)
+            );
+        }
         server.join().unwrap();
     }
+}
+
+#[test]
+fn palette_is_applied_to_the_generated_layer_before_reinstating_protected_gear() {
+    let folder = tempfile::tempdir().unwrap();
+    let (engine, pid, mut batch) = project(folder.path());
+    let db = &engine.studio;
+    let register = |rgb| {
+        let pixels = image::RgbImage::from_pixel(512, 512, Rgb(rgb));
+        let data = fixture(pixels.into(), ImageFormat::Png);
+        import_reference(db, &pid, "paint.png", &data, true)
+            .unwrap()
+            .id
+    };
+    let protected = [120, 90, 50];
+    batch.reference_id = Some(register(protected));
+    protected_rear(&mut batch);
+    let primary = register([62, 95, 124]);
+    let secondary = register([82, 130, 142]);
+    batch.version = db
+        .save_project(
+            &pid,
+            gameart_studio::ProjectInput {
+                name: "일지".into(),
+                genre: "항해".into(),
+                aspect: "1:1".into(),
+                style: gameart_studio::Style {
+                    style_reference_id: Some(primary),
+                    secondary_style_reference_id: Some(secondary.clone()),
+                    palette_strength: 80,
+                    ..db.style_at(&pid, 1).unwrap()
+                },
+            },
+        )
+        .unwrap()
+        .version;
+    batch.project_style = true;
+    db.enqueue_batch(&pid, batch).unwrap();
+    let job = db.claim_next(&pid, true).unwrap().unwrap();
+    let blue = Rgb([100, 85, 210]);
+    let original = image::RgbImage::from_pixel(512, 512, blue);
+    let encoded = STANDARD
+        .decode(fixture(original.into(), ImageFormat::Png))
+        .unwrap();
+    let corrected = apply_project_palette(db, &pid, &job, &encoded).unwrap();
+    let processed = image::load_from_memory(&corrected).unwrap().into_rgb8();
+    assert_ne!(processed.get_pixel(0, 0), &blue);
+    assert!(media::save(db, &pid, &job, &encoded[..90]).is_err());
+    let saved = media::save(db, &pid, &job, &encoded).unwrap();
+    let actual = image::open(db.image_path(&pid, &job.id).unwrap())
+        .unwrap()
+        .into_rgb8();
+    assert_eq!(actual.get_pixel(0, 0), processed.get_pixel(0, 0));
+    assert_eq!(actual.get_pixel(511 - 80, 100), &Rgb(protected));
+    assert_eq!(media::save(db, &pid, &job, &encoded).unwrap(), saved);
+    fs::write(db.reference_path(&pid, &secondary).unwrap(), b"changed").unwrap();
+    assert!(
+        media::save(db, &pid, &job, &encoded)
+            .unwrap_err()
+            .to_string()
+            .contains("HASH_MISMATCH")
+    );
 }
 
 #[test]

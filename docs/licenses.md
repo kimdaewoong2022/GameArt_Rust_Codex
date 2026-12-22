@@ -13,6 +13,10 @@ GameArt Studio 자체 코드와 문서에는 [MIT 라이선스](../LICENSE)를 �
 | 그래프 | [Comfy Org의 MIT 고지](notices/Comfy-Org-workflows.txt)와 [원본 라이선스](https://github.com/Comfy-Org/workflow_templates/blob/0805a5fd8701985515e2893b040d670e897ebdcd/LICENSE) | 공식 템플릿에서 작업에 사용할 API 노드와 입력을 추출했다. [텍스트 생성](../workflows/text_v1.manifest.json), [표준 참조 편집](../workflows/edit_v1.manifest.json), [저메모리 참조 편집](../workflows/edit_low_memory_v1.manifest.json)에 각각 출처와 해시를 기록했다. 저메모리 버전은 같은 편집 템플릿에서 참조 전처리 크기를 0.5MP로 조정했다. |
 | 이미지 모델 | [Black Forest Labs Klein 4B](https://huggingface.co/black-forest-labs/FLUX.2-klein-4B), [Comfy-Org 재패키징](https://huggingface.co/Comfy-Org/Flux-2-Klein-4B) | [가중치별 위치, 리비전, SHA-256과 선택 근거](runtime.md)를 확인한다. 인코더와 VAE도 별개 파일로 관리한다. |
 
+## 문서용 이미지
+
+[README](../README.md)의 JPEG 예시와 검증 문서에 포함된 생성 이미지는 기능과 한계를 설명하기 위한 자료다. 자체 코드·문서의 MIT 고지는 해당 이미지에 대한 별도 상업 이용·재배포 허가를 부여하지 않는다. 개별 이미지의 출처와 권리를 확인한 범위에서만 재사용한다. 자동 시험에 쓰이는 예시도 같은 기준을 적용한다.
+
 ## 별도 검토 사항
 
 - [전용 서버 패키지 목록](comfy-licenses.md)은 CUDA 환경에서 확인했다. 선택 설치하는 CPU·XPU 환경은 PyTorch 배포 파일과 추가 의존성이 다를 수 있다. 이 환경의 별도 패키지 목록과 라이선스 검토는 남아 있다.

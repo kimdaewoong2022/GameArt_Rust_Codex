@@ -1015,7 +1015,7 @@ dependencies = [
 
 [[package]]
 name = "gameart"
-version = "0.5.4"
+version = "0.5.5"
 dependencies = [
  "anyhow",
  "base64 0.22.1",
@@ -1044,6 +1044,7 @@ dependencies = [
  "tempfile",
  "tungstenite",
  "uuid",
+ "windows-sys 0.61.2",
  "zip",
 ]
 
@@ -1052,6 +1053,7 @@ name = "gameart-studio"
 version = "0.1.0"
 dependencies = [
  "chrono",
+ "image",
  "rusqlite",
  "serde",
  "serde_json",

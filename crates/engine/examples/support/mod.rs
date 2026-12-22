@@ -19,11 +19,13 @@ pub(super) fn generate(engine: &Engine, pid: &str, mut body: Value) -> Result<Ve
     body["excluded"] = json!([]);
     // An identity chain shares the per-user GPU lock with every other
     // project. Its queued work may be waiting on several real images.
-    let wait = Duration::from_secs(if body["identity"].is_object() {
-        480
-    } else {
-        90
-    });
+    let wait = Duration::from_secs(
+        if body["identity"].is_object() || body["projectStyle"] == true {
+            480
+        } else {
+            90
+        },
+    );
     let batch = serde_json::from_value(body)?;
     let preview = engine.studio.preview(pid, &batch)?;
     let offset = engine.studio.snapshot(pid)?.jobs.len();

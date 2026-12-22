@@ -202,32 +202,41 @@ impl Local {
         if run.cancelling()? {
             return Ok(None);
         }
-        // Verify the project image independently, before uploading either input.
-        // The same file may serve both roles without a second HTTP request.
-        let style = job
-            .style_reference_id
-            .as_deref()
-            .filter(|rid| Some(*rid) != job.reference_id.as_deref())
-            .map(|rid| crate::reference::checked(run.db, run.pid, rid))
-            .transpose()?;
-        let uploaded = match (&job.reference_id, reference) {
-            (Some(rid), Some(bytes)) => Some(self.upload(rid, bytes)?),
-            (None, None) => None,
+        // Verify and prepare every source before uploading any of them. Only
+        // byte-identical slots (never content and swatches) share an upload.
+        let slots = graph::upload_ids(job);
+        let mut inputs = Vec::new();
+        match (slots[0].as_deref(), reference) {
+            (Some(rid), Some(bytes)) => inputs.push((rid, bytes)),
+            (None, None) => (),
             _ => bail!("선택한 참조 이미지와 작업 정보가 다릅니다."),
-        };
-        let style_upload = match style {
-            Some((source, bytes)) => {
-                if run.cancelling()? {
-                    return Ok(None);
-                }
-                Some(self.upload(&source.id, bytes)?)
+        }
+        for (rid, name) in job.style_reference_ids().zip(slots[1..].iter().flatten()) {
+            if Some(name) != slots[0].as_ref() {
+                let (_, bytes) = crate::reference::checked(run.db, run.pid, rid)?;
+                let bytes = if job.use_style_swatches {
+                    crate::swatches::prepare(&bytes)?
+                } else {
+                    bytes
+                };
+                inputs.push((name.as_str(), bytes));
             }
-            None if job.style_reference_id.is_some() => uploaded.clone(),
-            None => None,
+        }
+        let mut paths = std::collections::HashMap::new();
+        for (rid, bytes) in inputs {
+            if run.cancelling()? {
+                return Ok(None);
+            }
+            paths.insert(rid, self.upload(rid, bytes)?);
+        }
+        let path = |id: &Option<String>| {
+            id.as_deref()
+                .and_then(|rid| paths.get(rid))
+                .map(String::as_str)
         };
         let requested = Uuid::new_v4().to_string();
         let mut payload = json!({
-            "prompt":graph::build_with_style(job, uploaded.as_deref(), style_upload.as_deref())?,
+            "prompt":graph::build_with_styles(job, path(&slots[0]),path(&slots[1]),path(&slots[2]))?,
             "client_id":run.client_id,
             "prompt_id": requested,
             "extra_data":{"gameart_job_id":job.id,"gameart_attempt":job.attempt}

@@ -1,4 +1,32 @@
 use rusqlite::{Connection, OptionalExtension, Row, TransactionBehavior::Immediate, params};
+use std::{
+    fs::File,
+    io::{BufReader, Seek},
+    path::Path,
+};
+
+const OUTPUT_MISSING: &str = "OUTPUT_MISSING · 원본 파일을 확인하세요.";
+
+// Only a previously missing local asset needs decoding on startup. Keep the verified
+// handle open through the state change so the Windows file cannot be replaced.
+fn restored_png(path: &Path, job: &Job) -> Option<File> {
+    let output = job.output.as_ref()?;
+    output.validate(job).ok()?;
+    let mut file = crate::paths::verified_image(path, &output.sha256).ok()?;
+    if file.metadata().ok()?.len() > 32 * 1024 * 1024 {
+        return None;
+    }
+    file.rewind().ok()?;
+    let mut reader =
+        image::ImageReader::with_format(BufReader::new(&file), image::ImageFormat::Png);
+    let mut limits = image::Limits::default();
+    limits.max_image_width = Some(job.width.min(1536));
+    limits.max_image_height = Some(job.height.min(1536));
+    limits.max_alloc = Some(64 * 1024 * 1024);
+    reader.limits(limits);
+    let image = reader.decode().ok()?;
+    ((image.width(), image.height()) == (job.width, job.height)).then_some(file)
+}
 
 fn memory_failure(message: &str) -> bool {
     message.contains("GPU_OOM") || message.contains("RAM_OOM")
@@ -42,7 +70,10 @@ SELECT j.id, j.batch_id, r.version, r.kind, r.mode, j.view, j.seed_text, j.promp
        coalesce(json_extract(r.batch_json,'$.lowMemory'),0),
        coalesce(json_extract(r.batch_json,'$.projectStyle'),0),
        json_extract(r.batch_json,'$.identity'),
-       json_extract(style.input_json,'$.style.styleReferenceId')
+       json_extract(style.input_json,'$.style.styleReferenceId'),
+       json_extract(style.input_json,'$.style.secondaryStyleReferenceId'),
+       coalesce(json_extract(style.input_json,'$.style.paletteStrength'),0),
+       coalesce(json_extract(style.input_json,'$.style.useStyleSwatches'),0)
 FROM jobs j JOIN recipes r ON r.batch_id=j.batch_id LEFT JOIN assets a ON a.job_id=j.id
 LEFT JOIN style_revisions style ON style.version=r.version AND json_extract(r.batch_json,'$.projectStyle')
 LEFT JOIN attempts t ON t.job_id=j.id AND t.attempt_no=j.attempt AND j.state!='queued'
@@ -138,6 +169,9 @@ fn read_job(row: &Row<'_>) -> Result<Job> {
         low_memory: row.get(35)?,
         project_style: row.get(36)?,
         style_reference_id: row.get(38)?,
+        secondary_style_reference_id: row.get(39)?,
+        palette_strength: row.get(40)?,
+        use_style_swatches: row.get(41)?,
         output: row
             .get::<_, Option<String>>(15)?
             .as_deref()
@@ -261,7 +295,7 @@ impl Studio {
             .project_style
             .then(|| crate::style::revision(conn, pid, batch.version))
             .transpose()?;
-        if let Some(rid) = style.as_ref().and_then(|s| s.style_reference_id.as_ref()) {
+        for rid in style.iter().flat_map(|s| s.style_reference_ids()) {
             self.checked_reference(conn, pid, rid)?;
         }
         let combos = compose_batch(batch, feedback.as_ref(), style.as_ref())?;
@@ -353,7 +387,7 @@ impl Studio {
         result: std::result::Result<Option<&str>, ()>,
     ) -> Result<()> {
         let mut conn = self.connection(pid)?;
-        let tx = conn.transaction_with_behavior(Immediate)?;
+        let mut tx = conn.transaction_with_behavior(Immediate)?;
         let j = job(&tx, jid)?;
         if j.identity.is_some() {
             return Err(Error::State);
@@ -389,9 +423,25 @@ impl Studio {
                 batch.rear_patches = j.rear_patches;
                 batch.portrait_crop = j.portrait_crop;
                 batch.face_mask = j.face_mask;
-                self.write_batch(&tx, pid, batch, None)?;
-                tx.execute("INSERT INTO character_checks(job_id,retry_of) SELECT id,?1 FROM jobs WHERE batch_id=?2",params![jid,bid])?;
-                format!("재생성 등록 · {note}")
+                // Rights can change while a successful trial awaits approval. Finalize
+                // the check without queuing a retry or starving later simulations.
+                let retry = tx.savepoint()?;
+                match self.write_batch(&retry, pid, batch, None) {
+                    Ok(()) => {
+                        retry.execute(
+                            "INSERT INTO character_checks(job_id,retry_of)
+                             SELECT id,?1 FROM jobs WHERE batch_id=?2",
+                            params![jid, bid],
+                        )?;
+                        retry.commit()?;
+                        format!("재생성 등록 · {note}")
+                    }
+                    Err(Error::Invalid(reason)) if reason.starts_with("RIGHTS_BLOCKED") => {
+                        retry.finish()?;
+                        format!("수동 검수 필요 · {note} · 권리 제한으로 자동 재생성 보류")
+                    }
+                    Err(error) => return Err(error),
+                }
             }
             Ok(Some(note)) => format!("수동 검수 필요 · {note}"),
         };
@@ -708,7 +758,10 @@ impl Studio {
                     && job.state != "submitting"
                     && (message.contains("SERVER_OFFLINE")
                         || (job.state == "saving" && message.contains("STORAGE_FULL")));
-                if resume_after_pause || (real && memory_failure(message)) {
+                // A failed trial must never release its full-size siblings.
+                if resume_after_pause
+                    || (real && (job.reduced_from.is_some() || memory_failure(message)))
+                {
                     tx.execute("UPDATE projects SET paused=1", [])?;
                 }
                 if uncertain { "needs_review" } else { "failed" }
@@ -782,19 +835,50 @@ impl Studio {
             tx.commit()?;
         }
         let mut stmt = conn.prepare(
-            "SELECT id FROM jobs WHERE state='succeeded'
-            AND NOT EXISTS (SELECT 1 FROM trashed_assets t WHERE t.job_id=jobs.id)",
+            "SELECT id,state FROM jobs
+             WHERE (state='succeeded' OR (state='needs_review' AND error=?1
+               AND EXISTS (SELECT 1 FROM assets a WHERE a.job_id=jobs.id
+                           AND a.relative_path='originals/'||jobs.id||'.png')))
+             AND NOT EXISTS (SELECT 1 FROM trashed_assets t WHERE t.job_id=jobs.id)",
         )?;
         let ids = stmt
-            .query_map([], |row| row.get::<_, String>(0))?
+            .query_map([OUTPUT_MISSING], |row| {
+                Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?))
+            })?
             .collect::<rusqlite::Result<Vec<_>>>()?;
-        for jid in ids {
+        drop(stmt);
+        for (jid, state) in ids {
+            if state == "needs_review" {
+                let j = job(&conn, &jid)?;
+                if j.mode == "real"
+                    && let Ok(path) = self.original_path(pid, &jid)
+                    && let Some(_verified) = restored_png(&path, &j)
+                {
+                    let tx = conn.transaction_with_behavior(Immediate)?;
+                    let restored = tx.execute(
+                        "UPDATE jobs SET state='succeeded',sequence=sequence+1,error=NULL
+                         WHERE id=?1 AND state='needs_review' AND error=?2",
+                        params![jid, OUTPUT_MISSING],
+                    )?;
+                    // Restoring a file must not trigger another generation. Local
+                    // identity checks never schedule work and can still run.
+                    if restored == 1 && j.identity.is_none() {
+                        tx.execute(
+                            "UPDATE character_checks SET verdict='수동 검수 필요 · 원본 복구 후 자동 재생성 보류'
+                             WHERE job_id=?1 AND verdict IS NULL",
+                            [jid],
+                        )?;
+                    }
+                    tx.commit()?;
+                }
+                continue;
+            }
             let path = self.original_path(pid, &jid)?;
             if !path.try_exists()? || path.metadata()?.len() == 0 {
                 conn.execute(
                     "UPDATE jobs SET state='needs_review',sequence=sequence+1,
-                     error='OUTPUT_MISSING · 원본 파일을 확인하세요.' WHERE id=?1",
-                    [jid],
+                     error=?2 WHERE id=?1",
+                    params![jid, OUTPUT_MISSING],
                 )?;
             }
         }

@@ -1,5 +1,7 @@
 # GameArt Studio
 
+[0.5.5 변경 사항](CHANGELOG.md) · [장치별 확인 결과](docs/gpu-compatibility.md) · [기여 및 오류 제보](CONTRIBUTING.md) · [보안 문제 제보](SECURITY.md)
+
 GitHub에는 소스와 빌드에 필요한 자료를 공개한다. 프로젝트 자체 코드와 문서는 [MIT 라이선스](LICENSE)를 따르며 [외부 구성요소와 모델의 이용 조건](docs/licenses.md)은 각각 확인한다. 실행 파일과 모델 가중치는 제공하지 않는다.
 
 [모델 없이 빌드하기](#새-windows-pc에서-모델-없이-시작하기) · [필수 모델 3개 직접 다운로드](docs/runtime.md#필수-모델-3개) · [프롬프트 자동 편집기](#프롬프트-자동-편집기) · [GPU 점검과 오류 복구](#gpu-점검과-오류-복구) · [저메모리 모드](#저메모리-모드와-장치별-지원-범위) · [검증 절차](#검증)
@@ -52,7 +54,11 @@ cargo run --locked -p gameart-engine --example smoke -- --simulate
 
 ## GPU 점검과 오류 복구
 
-**0.5.4로 업데이트하기 전** 실행 중인 작업을 마치고 기존 앱의 **백업·복원**에서 프로젝트 전체를 백업한다. 지원하는 구형 DB는 사본을 남긴 뒤 v8로 변환한다. 0.5.3과 DB 버전은 같지만 새 설정과 저메모리 작업을 구버전에서 잘못 읽을 수 있다. 기존 앱을 종료한 뒤 새 버전으로 열고, 이전 버전으로 돌아갈 때는 업데이트 전 백업을 사용한다.
+**0.5.5로 업데이트하기 전** 실행 중인 작업을 마치고 기존 앱의 **백업·복원**에서 프로젝트 전체를 백업한다. 설정 파일도 따로 보관한다. 지원하는 구형 DB는 사본을 남긴 뒤 v8로 변환한다. 같은 DB 버전에서도 구버전 앱은 새 설정과 작업을 잘못 읽을 수 있다. 기존 앱을 종료한 뒤 새 버전으로 열고, 이전 버전으로 돌아갈 때는 업데이트 전 백업과 설정을 사용한다.
+
+실제 생성에는 공유·전용 서버 모두 **ComfyUI 0.49.0**이 필요하다. [다운로드 전 확인](docs/runtime.md#다운로드-전-확인)에서 기존 서버나 Python을 먼저 확인한다. 다운로드한 파일 검사에는 `-VerifyOnly`, 설치된 하위 폴더와 SHA-256 검사에는 `-VerifyInstalled`를 사용한다.
+
+설정이 손상되면 서버 연결을 보류한다. **환경 점검**에서 폴더와 포트를 확인하고 저장하면 기존 설정의 사본을 남긴다. 열 수 없는 프로젝트는 다른 프로젝트와 분리되며 **백업·복원**에서 정상 백업을 새 프로젝트로 복원할 수 있다. [오류별 복구 절차](docs/recovery.md)를 확인한다.
 
 1. **환경 점검**에서 로컬 GPU·드라이버, RAM, 드라이브별 여유 공간과 ComfyUI가 사용하는 주 장치·PyTorch·가용 VRAM을 확인한다. 탐지되지 않은 항목은 미확인으로 표시한다. [전용 서버 GPU 선택 방법](docs/runtime.md#실행과-종료)을 참고한다.
 2. **실제 생성 시험**에서 512×512 문구 생성부터 시작한다. 목표 해상도와 참조 편집은 각각 따로 선택하고 **실제 1장 시험하기**를 누른다. 호수 풍경 예시만 사용하며 ComfyUI에 입력·출력과 기록이 남는다. 모델·그래프 준비 상태와 실제 생성 결과는 구분해 표시된다.
@@ -85,7 +91,7 @@ cargo run --locked -p gameart-engine --example smoke -- --simulate
 1. 환경 점검에서 본체, 인코더, VAE의 SHA-256과 ComfyUI 그래프를 확인한다. 최초 실행에는 16 GB 이상의 파일을 읽는다. LM Studio 연결은 선택 사항이다.
 2. **프로젝트 설정 → 아트 스타일 → 공통 화풍**에서 화풍을 선택하고 팔레트, 선 굵기, 묘사 밀도, 광원과 제외 요소를 저장한다. 설정한 항목은 [새 캐릭터와 배경에 함께 적용](docs/style-consistency.md)된다. **작업실**에서 소재를 직접 쓰거나 [자동 편집기](docs/prompt-editor.md)를 열고 **조합 미리보기**에서 공통 문구를 확인한다. **기획·트렌드**에서 직접 등록한 자료를 비교하거나 로컬 LLM을 선택할 수 있다.
 3. 시점과 시드 조합을 펼쳐 원하는 항목만 선택한다. 초기값 **시뮬레이션**은 이미지가 생기지 않는다. 환경 검사 통과 후 **실제 생성**을 선택하면 GPU에서 순서대로 처리한다.
-4. 캐릭터와 배경이 같은 그림을 참고하게 하려면 **프로젝트 설정 → 기준 화풍 이미지 → 화풍 파일 선택**에서 한 장을 등록하고 스타일 버전을 저장한다. [적용 방법과 실제 비교](docs/style-consistency.md)를 참고한다. 캐릭터의 얼굴·옷이나 장소의 배치를 유지할 때는 작업실에서 [편집 대상 참조 이미지](docs/reference-images.md)도 따로 선택한다.
+4. **프로젝트 설정 → 기준 화풍 이미지 → 화풍 파일 선택**에서 캐릭터 대표 그림을 등록하고 **배경 파일 선택**에서 장소 대표 그림을 추가한다. 두 장으로 새 소재를 만들 때는 **그림의 일부만 참조**를 켠다. **색상 팔레트 보정**을 켜면 강도 60%로 시작한다. 스타일 버전을 저장하면 두 작업 탭에 함께 적용된다. [사용 방법과 P0·P1·P2 비교](docs/style-consistency.md)를 참고한다. 인물의 얼굴·의상이나 장소의 배치를 유지하려면 작업실에서 [편집 대상 참조 이미지](docs/reference-images.md)를 따로 선택한다.
 5. **이미지 검수**에서 확대·비교하고 채택, 수정, 반려 이력을 남긴다. **삭제**하면 휴지통으로 이동하고, **복원**하면 원본과 검수 기록을 다시 사용할 수 있다. 채택한 정면 전신에서 파생할 때는 의상 장식과 무기 형태·위치를 따로 지정한다. [표정만 변경과 후면 장비 영역 보존](docs/character-gear.md)을 사용해 기준본에서 유지할 부분을 정한다. 수정 요청에서는 지시 사항을 이어받는다.
 6. 내부 시안은 검토 근거와 함께 별도 출력한다. 게임용 납품은 이미지와 모든 상위 출처에 대해 담당자가 용도와 근거를 기록하고 승인해야 한다. [권리 검토와 출력 절차](docs/delivery.md)에 마스크, 피벗, 구성 파일 및 복원 시 동작을 정리했다.
 7. **백업·복원**에서 현재 프로젝트를 저장한다. 복원은 새 프로젝트를 만들고, 대기열을 정지하고, 과거 납품 승인을 보류한다.
@@ -126,39 +132,72 @@ cargo run --locked -p gameart-engine --example smoke -- --simulate
 
 ## 검증
 
-[Windows CI](.github/workflows/windows.yml)는 모델 없이 소스 검사, UI·Rust 시험, 모의 작업, 릴리스 빌드를 실행한다. 소스 검사에서는 다운로드 안내 표와 앱에서 쓰는 모델 목록도 대조한다. WebView2를 찾은 환경에서는 [임시 프로필 통합 시험](docs/rehearsal.md)도 실행한다. 아래 명령은 루트에서 의존성을 준비한 뒤 실행한다. 모델 등록 시험에는 PowerShell 7 이상(`pwsh`)과 임시 파일을 만들 수 있는 NTFS 드라이브를 사용한다.
+### 모델과 서버 없이 확인하기
+
+[Windows CI](.github/workflows/windows.yml)는 소스·이력 검사부터 모의 작업과 릴리스 빌드까지 수행한다. WebView2가 있으면 [임시 프로필 통합 시험](docs/rehearsal.md)도 실행한다. 아래 명령은 루트에서 개발 의존성을 준비한 뒤 실행한다. 모델 등록 시험은 작은 모형 파일을 사용하며 PowerShell 7과 하드 링크를 만들 수 있는 NTFS 드라이브가 필요하다. 하드 링크가 제한된 환경에서는 `-MockOnly`로 옵션과 모의 서버만 확인할 수 있다.
 
 ~~~powershell
 node scripts/check-source.mjs
+node --test scripts/check-source.test.mjs
 pwsh -NoProfile -File scripts/Test-ModelSetup.ps1
 cargo fetch --locked --target x86_64-pc-windows-msvc
 cargo fmt --all -- --check
 cargo clippy --workspace --all-targets --locked -- -D warnings
 cargo test --workspace --locked
-npm --prefix apps/desktop run typecheck
 npm --prefix apps/desktop run test:ci
 npm --prefix apps/desktop run build
 node scripts/license-inventory.mjs --check
 ~~~
 
-공개 전에는 전체 이력이 있는 복제본에서 `node scripts/check-source.mjs --history`를 실행한다. Git 추적 파일, 무시되지 않은 신규 파일, 로컬 참조의 커밋 메시지와 파일에서 위험 경로·1MB 초과 파일·일부 인증 정보 패턴을 찾는다. 결과는 검토 단서다. 비공개 자료와 커밋 작성자 정보는 별도로 검토한다.
+Python 3이 있으면 `python -B -X utf8 scripts/test_comfy_runtime.py`로 CI와 같은 장치 모의 시험을 한다. `python`이 Windows 실행 별칭으로 연결되거나 전용 서버를 설치할 예정이라면 다음처럼 CPython 3.12 Windows x64 경로를 확인해 실행한다.
 
-`smoke`의 경로를 생략하면 종료 시 임시 프로젝트가 삭제된다. 앱을 열어 둔 상태에서도 아래처럼 다른 데이터 폴더를 지정해 검사할 수 있다. 각 실행은 새 시험 프로젝트를 만든다. 실제 생성은 해당 옵션으로 명시할 때만 동작한다.
+~~~powershell
+$python = .\scripts\Setup-Comfy.ps1 -CheckPython
+& $python -B -X utf8 scripts/test_comfy_runtime.py
+~~~
+
+`smoke`는 아래 명령으로 캐릭터와 배경을 한 건씩 시뮬레이션한다. 마지막 경로를 생략하면 종료 시 임시 프로젝트가 삭제된다. 실행 중인 앱의 데이터 폴더와 분리한다.
 
 ~~~powershell
 cargo run --release --locked -p gameart-engine --example smoke -- --simulate "$PWD\.local\simulation"
-cargo run --release --locked -p gameart-engine --example smoke -- --generate "$PWD\.local\samples"
-cargo run --release --locked -p gameart-engine --example smoke -- --edit "$PWD\.local\edit"
-cargo run --release --locked -p gameart-engine --example smoke -- --edges "$PWD\.local\edges"
-cargo run --release --locked -p gameart-engine --example benchmark -- "$PWD\.local\benchmark"
+~~~
+
+공개 직전에는 `git diff --cached --name-status`와 `git diff --cached --check`로 커밋에 넣을 파일을 검토한다. 최종 커밋을 전체 이력과 함께 복제한 뒤 `node scripts/check-source.mjs --revision HEAD --history`를 실행한다. 작업 폴더, Git 인덱스, 지정한 커밋과 로컬 참조의 이력에서 위험 경로·1MB 초과 파일·일부 인증 정보 패턴을 확인한다. 작성자 정보와 공개 권한은 [기여 안내](CONTRIBUTING.md)에 따라 별도로 확인한다.
+
+### 선택 시험 · 실제 생성
+
+**아래 명령은 실제 서버에 작업을 제출한다.** [서버와 모델](docs/runtime.md)을 준비하고 필요한 시험 하나만 선택한다. 앱에 저장한 연결 설정을 가져오지 않는다. 예시의 `--server 8188`은 `127.0.0.1:8188`을 뜻한다. 실제 ComfyUI 0.49.0 포트와 `--models` 뒤의 로컬 모델 폴더 절대 경로를 확인한다. 서버에 입력·결과와 실행 이력이 남을 수 있다.
+
+문구로 캐릭터와 배경 2장을 생성한다.
+
+~~~powershell
+cargo run --release --locked -p gameart-engine --example smoke -- --generate --server 8188 --models "$PWD\.runtime\ComfyUI\models" "$PWD\.local\samples"
+~~~
+
+코드로 만든 시험용 풍경을 참조해 1장을 편집한다.
+
+~~~powershell
+cargo run --release --locked -p gameart-engine --example smoke -- --edit --server 8188 --models "$PWD\.runtime\ComfyUI\models" "$PWD\.local\edit"
+~~~
+
+가로와 세로의 경계 크기에서 2장을 생성한다.
+
+~~~powershell
+cargo run --release --locked -p gameart-engine --example smoke -- --edges --server 8188 --models "$PWD\.runtime\ComfyUI\models" "$PWD\.local\edges"
+~~~
+
+다른 작업이 없는 전용 서버에서 11장 생성 시간을 측정한다. 이 명령은 서버의 모델 캐시를 자동으로 비우지 않는다.
+
+~~~powershell
+cargo run --release --locked -p gameart-engine --example benchmark -- --server 8188 --models "$PWD\.runtime\ComfyUI\models" "$PWD\.local\benchmark"
 ~~~
 
 ### 캐릭터 자동 제작 회귀 시험
 
-사용 권한이 있는 정면 전신 PNG 경로를 지정한다. 여러 파일을 지정하면 각각 독립된 시험 프로젝트에서 실행한다.
+사용 권한이 있는 정면 전신 PNG 경로를 지정한다. 기준본마다 독립된 시험 프로젝트에서 6장을 생성하고 미달한 컷을 한 번씩 재시도한다. **기준본 한 개당 최대 12장**이다.
 
 ~~~powershell
-cargo run --release --locked -p gameart-engine --example automatic -- "C:\art\front.png"
+cargo run --release --locked -p gameart-engine --example automatic -- --server 8188 --models "$PWD\.runtime\ComfyUI\models" "C:\art\front.png"
 ~~~
 
 시작 시드는 기본 8302이며 PowerShell에서 실행 전에 `$env:GAMEART_QA_SEED = "92741"`처럼 바꿀 수 있다. 콘솔에 표시된 `.local/automatic` 하위 실행 폴더에서 프로젝트별 JSON 보고서와 `summary.json`을 확인한다. 여섯 장의 원본과 재생성 관계, 최종 PNG의 SHA-256을 검사한다. `passed`는 기초 검사 통과 건수, `manual`은 사람이 확인해야 할 건수, `retries`는 재생성 횟수다. 시험이 정상 종료돼도 `manual`이 0보다 클 수 있다.

@@ -5,10 +5,10 @@ import { api, type Identity, type Job, type Reference, type Review, type ReviewI
 import { directionSummary, LockedDetails } from "./ArtDirection";
 import { timings } from "./JobControls";
 import { RightsPanel } from "./RightsPanel";
-import { identityModes, isTrashed, jobName, successful, timestamp } from "./plan";
+import { identityModes, isTrashed, jobName, primaryLabel, styleNote, successful, timestamp } from "./plan";
 import { AssetAction, TrashDetail, type MoveAsset } from "./AssetAction";
 import { decisions } from "./Results";
-import { StyleHistory } from "./ProjectForm";
+import { StyleHistory, type StyleSelection } from "./ProjectForm";
 import { useReferences } from "./ReferencePicker";
 import { useImage } from "./useImage";
 
@@ -106,9 +106,11 @@ function Comparison({ job, snapshot, src, sources }: { job: Job; snapshot: Snaps
   const pair = candidates.find(j => j.id === job.retryOf || j.retryOf === job.id);
   const guide = other === "guide" && !!hasGuide;
   const reference = (other === "reference" || guide || faces) && !!job.referenceId;
-  const style = other === "style" && !!job.styleReferenceId;
-  const selected = reference || style || candidates.some(j => j.id === other) ? other : "";
-  const referenceId = style ? job.styleReferenceId : original ? sources.origin!.anchorId : reference ? job.referenceId : undefined;
+  const styleId = other === "style" ? job.styleReferenceId : other === "secondaryStyle" ? job.secondaryStyleReferenceId : undefined;
+  const selected = reference || styleId || candidates.some(j => j.id === other) ? other : "";
+  const referenceId = styleId ?? (original ? sources.origin!.anchorId : reference ? job.referenceId : undefined);
+  const compareLabel = guide ? "후면용 좌우 반전 참조" : reference ? "참조 이미지"
+    : other === "secondaryStyle" ? "배경 화풍 이미지" : styleId ? primaryLabel(job) : "비교 이미지";
   const compare = useImage(snapshot.project.id, referenceId || selected, referenceId ? "reference" : "output");
   const layered = !!compare.src && overlay;
   const crop = faces ? (original ? sources.origin! : job.identity!).face : guide && job.portraitCrop;
@@ -122,10 +124,11 @@ function Comparison({ job, snapshot, src, sources }: { job: Job; snapshot: Snaps
         {canCompareFaces && sources.origin && <option value="original">얼굴 비교 · 최초 기준본{layered ? "" : " · 오른쪽"}</option>}
         {hasGuide && <option value="guide">{job.portraitCrop ? "표정 참조 영역" : "후면용 좌우 반전 참조"}{layered ? "" : " · 오른쪽"}</option>}
         {job.referenceId && <option value="reference">{job.identity ? "전신 비교 · " + sources.label : "이 작업의 참조 이미지"}{layered ? "" : " · 오른쪽"}</option>}
-        {job.styleReferenceId && <option value="style">기준 화풍 이미지 · v{job.version}{layered ? "" : " · 오른쪽"}</option>}
+        {job.styleReferenceId && <option value="style">{primaryLabel(job)} · v{job.version}{layered ? "" : " · 오른쪽"}</option>}
+        {job.secondaryStyleReferenceId && <option value="secondaryStyle">배경 화풍 이미지 · v{job.version}{layered ? "" : " · 오른쪽"}</option>}
         {pair && <option value={pair.id}>{job.retryOf ? "재생성 전 원본" : "자동 재생성 결과"} · 시드 {pair.seed} · {pair.quality}</option>}
         {candidates.filter(j => j !== pair).map(j => <option key={j.id} value={j.id}>
-          {jobName(j)} · {j.seed} · v{j.version}{j.styleReferenceId && " · 화풍 이미지"} · {j.id.slice(0, 8)}
+          {jobName(j)} · {j.seed} · v{j.version}{styleNote(j)} · {j.id.slice(0, 8)}
         </option>)}
       </select>
       <label className="flex"><input type="checkbox" checked={!!selected && overlay} disabled={!selected}
@@ -142,7 +145,7 @@ function Comparison({ job, snapshot, src, sources }: { job: Job; snapshot: Snaps
         {compare.src && (crop ?
           <PortraitGuide src={compare.src} crop={crop} opacity={opacityStyle.opacity} mask={layered ? undefined : job.faceMask}
             label={faces ? (original || !sources.origin ? "최초 기준본 얼굴" : sources.label + " 얼굴") : undefined} /> :
-          <img src={compare.src} alt={guide ? "후면용 좌우 반전 참조" : reference ? "참조 이미지" : style ? "기준 화풍 이미지" : "비교 이미지"}
+          <img src={compare.src} alt={compareLabel}
             style={{ ...opacityStyle, transform: guide ? "scaleX(-1)" : undefined }} />)}
       </div>
     </div>
@@ -159,7 +162,7 @@ function Comparison({ job, snapshot, src, sources }: { job: Job; snapshot: Snaps
 
 function ReferenceHistory({ projectId, job }: { projectId: string; job: Job }) {
   const { items, error } = useReferences(projectId);
-  const rows = [["참조 이미지", job.referenceId], ["기준 화풍 이미지", job.styleReferenceId]];
+  const rows = [["참조 이미지", job.referenceId], [primaryLabel(job), job.styleReferenceId], ["배경 화풍 이미지", job.secondaryStyleReferenceId]];
   return <>
     {rows.map(([label, id]) => {
       const item = items.find(r => r.id === id);
@@ -168,6 +171,9 @@ function ReferenceHistory({ projectId, job }: { projectId: string; job: Job }) {
         {item && <div><dt>{label} PNG SHA-256</dt><dd>{item.sha256}</dd></div>}
       </Fragment>;
     })}
+    {job.secondaryStyleReferenceId && <div><dt>화풍 참조 방식</dt><dd>{job.useStyleSwatches ? "그림의 일부만 참조" : "그림 전체 참조"}</dd></div>}
+    {job.styleReferenceId && <div><dt>색상 팔레트 보정</dt>
+      <dd>{job.paletteStrength ? `화풍 이미지에서 추출 · ${job.paletteStrength}%` : "사용 안 함"}</dd></div>}
     {error && <div><dt>참조 조회 실패</dt><dd className="danger">{error}</dd></div>}
   </>;
 }
@@ -228,7 +234,8 @@ function Export({ projectId, job, busy, act }: {
   const [confirmed, setConfirmed] = useState(false);
   const evidenceItems = [...modelEvidence];
   if (job.referenceId) evidenceItems.push("참조 이미지 사용 권한");
-  if (job.styleReferenceId && job.styleReferenceId !== job.referenceId) evidenceItems.push("기준 화풍 이미지 사용 권한");
+  if (job.styleReferenceId && job.styleReferenceId !== job.referenceId) evidenceItems.push(primaryLabel(job) + " 사용 권한");
+  if (job.secondaryStyleReferenceId && job.secondaryStyleReferenceId !== job.referenceId) evidenceItems.push("배경 화풍 이미지 사용 권한");
   const [folder, setFolder] = useState("");
   return <form className="stack" onSubmit={e => {
     e.preventDefault();
@@ -254,7 +261,7 @@ function Export({ projectId, job, busy, act }: {
 }
 
 interface ViewerProps {
-  selectStyle?: (reference: Reference) => void;
+  selectStyle?: (selection: StyleSelection) => void;
   snapshot: Snapshot;
   job: Job;
   close: () => void;
@@ -280,6 +287,11 @@ function ReviewDetail({ snapshot, job, close, reuse, changed, derive, move, sele
   const [error, setError] = useState("");
   const [notice, setNotice] = useState("");
   const image = useImage(projectId, job.id);
+  const currentStyle = snapshot.project.style;
+  const selectApproved = (role: StyleSelection["role"]) => act(async () => {
+    const reference = await api.deriveStyle(projectId, job.id);
+    selectStyle?.({ id: reference.id, role });
+  });
   const sources = identitySources(job, snapshot.jobs);
   const startVariation = (expression = false) => act(async () => {
     const needsProjection = !job.identityMatch && (expression || job.identity?.mode === "outfit");
@@ -323,7 +335,10 @@ function ReviewDetail({ snapshot, job, close, reuse, changed, derive, move, sele
           {busy && <LoaderCircle className="spin" />}
           {notice && <p role="status" className="ok">{notice}</p>}
           {tab === "검수" && job.quality && <p className={job.quality.startsWith("수동 검수 필요") ? "warn" : undefined}>자동 검사 · {job.quality}</p>}
-          {tab === "검수" && job.styleReferenceId && <p>비교할 이미지에서 기준 화풍 이미지를 골라 선, 색감, 질감이 어울리는지 확인하세요.</p>}
+          {tab === "검수" && job.styleReferenceId && <p>
+            {!!job.paletteStrength && <strong className="palette-status">팔레트 보정 {job.paletteStrength}% </strong>}
+            비교할 이미지에서 {job.secondaryStyleReferenceId ? "캐릭터와 배경 화풍 이미지를 번갈아" : "기준 화풍 이미지를"} 골라 선, 색감, 질감이 어울리는지 확인하세요.
+          </p>}
           {tab === "검수" && job.identity && <p>
             {job.identityScore != null && "얼굴 유사도는 최초 기준본과 비교한 검수용 지표입니다. "}
             {job.identityMatch ? "얼굴 비교에서 눈매·턱선·머리 모양을, 전신 비교에서 포즈·의상·장비를 확인하세요." :
@@ -352,10 +367,14 @@ function ReviewDetail({ snapshot, job, close, reuse, changed, derive, move, sele
               <button type="button" className="outline" disabled={busy}
                 onClick={() => derive()}>검수 지시로 수정본 만들기</button> : null}
             <LockedDetails job={job} />
-            {selectStyle && rows?.[0]?.status === "approved" && image.src && <button type="button" className="outline" disabled={busy}
-              onClick={() => void act(async () => selectStyle(await api.deriveStyle(projectId, job.id)))}>
-              프로젝트 기준 화풍으로 사용
-            </button>}
+            {selectStyle && rows?.[0]?.status === "approved" && image.src && <>
+              {!currentStyle.secondaryStyleReferenceId && <button type="button" className="outline" disabled={busy}
+                onClick={() => void selectApproved("single")}>프로젝트 기준 화풍으로 사용</button>}
+              {currentStyle.styleReferenceId && <button type="button" className="outline" disabled={busy}
+                onClick={() => void selectApproved(job.kind)}>
+                {job.kind === "character" ? "캐릭터" : "배경"} 화풍으로 {currentStyle.secondaryStyleReferenceId ? "교체" : "함께 사용"}
+              </button>}
+            </>}
             <div className="form-grid">
               {items.map(item => <label key={item} className="flex"><input type="checkbox"
                 checked={input.checklist.includes(item)} onChange={e => setInput({ ...input, checklist: e.target.checked ?

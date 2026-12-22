@@ -1,5 +1,7 @@
 //! Isolated release rehearsal. All reviews and rights decisions are synthetic.
 //! No connection to the desktop's existing projects, approvals or delivery directories.
+#[path = "support/server_args.rs"]
+mod server_args;
 use anyhow::{Context, Result, ensure};
 use gameart_engine::{Delivery, Engine, deliver};
 use gameart_studio::{Job, ReviewInput, RightsInput, Studio};
@@ -64,10 +66,27 @@ fn assess(db: &Studio, pid: &str, j: &Job, status: &str) -> Result<()> {
 }
 
 fn main() -> Result<()> {
-    let args: Vec<_> = std::env::args().skip(1).collect();
-    let step = args
-        .first()
-        .context("bases, derive 또는 verify를 지정하세요.")?;
+    let mut args = std::env::args().skip(1);
+    let usage = "bases, derive 또는 verify를 지정하세요.";
+    let step = args.next().context(usage)?;
+    let target = match step.as_str() {
+        "bases" | "derive" => Some(server_args::parse(&mut args)?),
+        "verify" => None,
+        _ => anyhow::bail!(usage),
+    };
+    let session = if step == "bases" {
+        Uuid::new_v4().to_string()
+    } else {
+        Uuid::parse_str(&args.next().context("시험 번호 누락")?)?.to_string()
+    };
+    let picks: Vec<_> = args.collect();
+    ensure!(
+        matches!(
+            (step.as_str(), picks.len()),
+            ("bases", 0) | ("derive", 2) | ("verify", 3)
+        ),
+        "단계별 후보 번호 개수를 확인하세요."
+    );
     let root = Path::new(env!("CARGO_MANIFEST_DIR"))
         .join("../../.local/scenarios")
         .canonicalize()
@@ -76,17 +95,12 @@ fn main() -> Result<()> {
             fs::create_dir_all(&p)?;
             p.canonicalize()
         })?;
-    let session = if step == "bases" {
-        Uuid::new_v4().to_string()
-    } else {
-        Uuid::parse_str(args.get(1).context("시험 번호 누락")?)?.to_string()
-    };
     let path = root.join(&session);
     println!("session {session}");
     let engine = Engine::open(&path)?;
     let db = &engine.studio;
-    if step != "verify" {
-        let report = engine.diagnose(engine.settings())?;
+    if let Some(target) = target {
+        let report = engine.diagnose(target)?;
         ensure!(
             report.ready && report.edit_ready,
             "생성 및 편집 환경을 확인하세요."
@@ -122,8 +136,8 @@ fn main() -> Result<()> {
     let jobs = db.snapshot(pid)?.jobs;
     if step == "derive" {
         ensure!(jobs.len() == 6, "기준 후보 6건 필요");
-        let c: usize = args.get(2).context("전신 번호 1~4")?.parse()?;
-        let b: usize = args.get(3).context("낮 번호 1~2")?.parse()?;
+        let c: usize = picks[0].parse().context("전신 번호 1~4")?;
+        let b: usize = picks[1].parse().context("낮 번호 1~2")?;
         ensure!(
             (1..=4).contains(&c) && (1..=2).contains(&b),
             "기준본 번호 오류"
@@ -169,7 +183,7 @@ fn main() -> Result<()> {
         return Ok(());
     }
     ensure!(step == "verify" && jobs.len() == 17, "17건 필요");
-    verify(db, pid, &jobs, &args[2..])
+    verify(db, pid, &jobs, &picks)
 }
 
 fn decision(key: &str, status: &str) -> RightsInput {

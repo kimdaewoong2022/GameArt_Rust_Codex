@@ -20,3 +20,6 @@ tempfile = "3"
 tungstenite = "0.28"
 uuid = { version = "1", features = ["v4"] }
 zip = { version = "4.6", default-features = false }
+
+[target.'cfg(windows)'.dependencies]
+windows-sys = { version = "0.61.2", features = ["Win32_Storage_FileSystem", "Win32_System_WindowsProgramming"] }

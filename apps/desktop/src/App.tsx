@@ -5,7 +5,7 @@ import {
 } from "lucide-react";
 import { api, type Batch, type Diagnosis, type Job, type Project, type ProjectInput, type Settings, type Snapshot, type TrialRequest } from "./api";
 import { deriveDraft, editAvailable, memoryDraft, newDraft, pending, reuseDraft, successful, type Draft } from "./plan";
-import { Welcome, Brand, ProjectForm } from "./ProjectForm";
+import { Welcome, Brand, ProjectForm, type StyleSelection } from "./ProjectForm";
 import { Diagnostics, generationStatus } from "./Diagnostics";
 import { Workshop } from "./Workshop";
 import { Gallery, Queue } from "./Results";
@@ -73,7 +73,7 @@ export default function App() {
   const [draft, setDraft] = useState<Draft>();
   const otherDraft = useRef<Draft | undefined>(undefined);
   const [selected, open] = useState<Job>();
-  const [initialStyleId, setInitialStyleId] = useState<string>();
+  const [initialStyle, setInitialStyle] = useState<StyleSelection>();
   const viewer = selected && snapshot?.jobs.find(j => j.id === selected.id && isTrashed(j) === isTrashed(selected));
   const [notice, setNotice] = useState("");
   const [revision, setRevision] = useState(0);
@@ -90,8 +90,8 @@ export default function App() {
     return () => clearTimeout(timer);
   }, [notice]);
 
-  function navigate(next: Page, styleId?: string) {
-    setInitialStyleId(styleId);
+  function navigate(next: Page, style?: StyleSelection) {
+    setInitialStyle(style);
     setPage(next); setError(""); setNotice("");
     document.querySelector(".content")?.scrollTo?.(0, 0);
   }
@@ -235,8 +235,11 @@ export default function App() {
     trial={trial} testGeneration={testGeneration} /> :
     <div className="placeholder">설정을 불러오는 중입니다.</div>;
   const held = diagnosis?.checks.filter(c => c.name === "프로젝트 열기 보류") ?? [];
-  const warning = held.length > 0 && page !== "settings" &&
-    <div className="held-projects warn" role="status">DB 버전이 다른 프로젝트 {held.length}건은 열지 않았습니다.
+  const repairSettings = diagnosis?.status === "SETTINGS_INVALID";
+  const warning = (held.length > 0 || repairSettings) && page !== "settings" &&
+    <div className="held-projects warn" role="status">
+      {repairSettings && "연결 설정을 읽을 수 없어 실제 생성을 보류했습니다. "}
+      {held.length > 0 && <>프로젝트 {held.length}건을 열지 못했습니다. </>}
       <button className="text-link" onClick={() => navigate("settings")}>복구 방법 확인</button>
     </div>;
   const alert = (error || pollError) && <div className="error-box flex" role="alert"><AlertCircle />
@@ -285,7 +288,7 @@ export default function App() {
           operating={setFileOperation} />}
         {page === "backups" && <Backups snapshot={snapshot} restored={restored} operating={setFileOperation} />}
         {(page === "style" || page === "create") && <div className="panel project-edit">
-          <ProjectForm key={page + project.id} project={page === "style" ? project : undefined} initialStyleId={initialStyleId}
+          <ProjectForm key={page + project.id} project={page === "style" ? project : undefined} initialStyle={initialStyle}
             busy={busy} onSave={save} onCancel={results.workshop} />
         </div>}
         {page === "settings" && report}
@@ -294,7 +297,7 @@ export default function App() {
     {alert}
     {notice && !alert && !viewer && <div className="asset-feedback" role="status">{notice}</div>}
     {viewer && <Viewer key={project.id + viewer.id} job={viewer} snapshot={snapshot} move={move} reuse={() => reuse(viewer)}
-      selectStyle={ref => { open(undefined); navigate("style", ref.id); }}
+      selectStyle={style => { open(undefined); navigate("style", style); }}
       derive={(reference, input) => edit(deriveDraft(viewer, reference, snapshot.jobs, input))}
       close={() => open(undefined)} changed={refreshReview} />}
   </div>;

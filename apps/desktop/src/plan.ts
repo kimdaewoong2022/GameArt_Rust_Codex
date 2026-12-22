@@ -1,4 +1,4 @@
-import type { Batch, Diagnosis, Identity, Job, Kind, Project, Reference, Style } from "./api";
+import type { Batch, Diagnosis, Identity, Job, Kind, Project, Reference, Style, StyleImages } from "./api";
 import type { PromptSession } from "./prompt/compose";
 
 const sizes = [
@@ -70,7 +70,16 @@ export const editSamples: Record<Kind, string> = {
   background: contentSamples.background + " Change the lighting to moonlight with a few warm lights in the distance.",
 };
 // A style reference is selected by revision, never serialized into the user's prompt.
-type TextField = Exclude<keyof Style, "styleReferenceId">;
+export type TextField = Exclude<keyof Style, keyof StyleImages>;
+export function styleNote(style: StyleImages) {
+  if (!style.styleReferenceId) return "";
+  return (style.secondaryStyleReferenceId ? " · 화풍 이미지 2장" : " · 화풍 이미지")
+    + (style.useStyleSwatches ? " · 일부만 참조" : "")
+    + (style.paletteStrength ? ` · 팔레트 보정 ${style.paletteStrength}%` : "");
+}
+export function primaryLabel(style: StyleImages) {
+  return style.secondaryStyleReferenceId ? "캐릭터 화풍 이미지" : "기준 화풍 이미지";
+}
 const styleLabels: Record<TextField, string> = {
   technique: "Art style",
   palette: "Color palette", line: "Line weight", lighting: "Lighting", detail: "Level of detail", exclusions: "Avoid",

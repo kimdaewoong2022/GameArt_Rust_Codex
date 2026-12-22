@@ -4,11 +4,21 @@ use serde::{Deserialize, Serialize};
 
 use crate::{Error, Result, paths::check_id};
 
+fn zero(value: &u8) -> bool {
+    *value == 0
+}
+
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct Style {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub style_reference_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub secondary_style_reference_id: Option<String>,
+    #[serde(default, skip_serializing_if = "zero")]
+    pub palette_strength: u8,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub use_style_swatches: bool,
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub technique: String,
     pub palette: String,
@@ -16,6 +26,16 @@ pub struct Style {
     pub detail: String,
     pub lighting: String,
     pub exclusions: String,
+}
+
+impl Style {
+    /// In a pair the character plate comes first, followed by the environment.
+    pub fn style_reference_ids(&self) -> impl Iterator<Item = &str> {
+        self.style_reference_id
+            .as_deref()
+            .into_iter()
+            .chain(self.secondary_style_reference_id.as_deref())
+    }
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -29,8 +49,31 @@ pub struct ProjectInput {
 
 impl ProjectInput {
     pub(super) fn validate(&self) -> Result<()> {
-        if let Some(rid) = &self.style.style_reference_id {
+        for rid in self.style.style_reference_ids() {
             check_id(rid)?;
+        }
+        if self.style.palette_strength > 100 {
+            return Err(Error::Invalid(
+                "팔레트 보정 강도는 0~100 사이로 지정하세요.",
+            ));
+        }
+        if self.style.use_style_swatches && self.style.secondary_style_reference_id.is_none() {
+            return Err(Error::Invalid(
+                "화풍 표본을 사용하려면 캐릭터와 배경의 화풍 이미지를 모두 선택하세요.",
+            ));
+        }
+        if self.style.style_reference_id.is_none()
+            && (self.style.secondary_style_reference_id.is_some()
+                || self.style.palette_strength > 0)
+        {
+            return Err(Error::Invalid("기준 화풍 이미지를 먼저 선택하세요."));
+        }
+        if self.style.secondary_style_reference_id.is_some()
+            && self.style.secondary_style_reference_id == self.style.style_reference_id
+        {
+            return Err(Error::Invalid(
+                "캐릭터와 배경의 화풍 이미지를 서로 다르게 선택하세요.",
+            ));
         }
         if self.name.trim().is_empty() {
             return Err(Error::Invalid("프로젝트 이름을 입력하세요."));
@@ -359,7 +402,7 @@ pub(super) fn compose_batch(
         if let Some(style) = style {
             prompt = style.apply_to_prompt(&prompt)?;
             if style.style_reference_id.is_some() {
-                let direction = crate::style::image_direction(batch);
+                let direction = crate::style::image_direction(batch, style);
                 prompt = format!("{direction}\n{prompt}");
             }
         }
@@ -424,6 +467,12 @@ pub struct Progress {
 pub struct Job {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub style_reference_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub secondary_style_reference_id: Option<String>,
+    #[serde(default, skip_serializing_if = "zero")]
+    pub palette_strength: u8,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub use_style_swatches: bool,
     #[serde(default)]
     pub project_style: bool,
     #[serde(default)]
@@ -492,13 +541,19 @@ pub struct Job {
 }
 
 impl Job {
+    pub fn style_reference_ids(&self) -> impl Iterator<Item = &str> {
+        self.style_reference_id
+            .as_deref()
+            .into_iter()
+            .chain(self.secondary_style_reference_id.as_deref())
+    }
+
     /// The same registered image may supply both subject and style.
     pub fn reference_ids(&self) -> impl Iterator<Item = &str> {
         let content = self.reference_id.as_deref();
         let style = self
-            .style_reference_id
-            .as_deref()
-            .filter(|rid| Some(*rid) != content);
+            .style_reference_ids()
+            .filter(move |rid| Some(*rid) != content);
         content.into_iter().chain(style)
     }
 }

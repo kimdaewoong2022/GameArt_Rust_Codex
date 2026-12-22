@@ -401,6 +401,14 @@ fn approved_style_source_is_verified_across_asset_kinds_before_delivery() {
     let (engine, pid, root) = setup(folder.path(), true);
     let db = &engine.studio;
     let source = db.derive_reference(&pid, &root.id).unwrap();
+    let background = import_reference(
+        db,
+        &pid,
+        "style-scene.png",
+        &encoded(RgbImage::from_pixel(128, 72, Rgb([60, 104, 111])).into()),
+        true,
+    )
+    .unwrap();
     let project = db
         .save_project(
             &pid,
@@ -410,6 +418,8 @@ fn approved_style_source_is_verified_across_asset_kinds_before_delivery() {
                 aspect: "1:1".into(),
                 style: gameart_studio::Style {
                     style_reference_id: Some(source.id.clone()),
+                    secondary_style_reference_id: Some(background.id.clone()),
+                    palette_strength: 67,
                     ..db.style_at(&pid, 1).unwrap()
                 },
             },
@@ -431,6 +441,44 @@ fn approved_style_source_is_verified_across_asset_kinds_before_delivery() {
     let path = publish("first").unwrap();
     let log = read_json(&path.join("private/record.json"));
     assert_eq!(log["assets"][0]["referenceChain"][0]["id"], source.id);
+    assert_eq!(log["assets"][0]["referenceChain"][1]["id"], background.id);
+    let preview = |name| {
+        export_png(
+            db,
+            &pid,
+            &child.id,
+            name,
+            Proof {
+                actor: "내부 담당자",
+                evidence: "테스트",
+                rights_confirmed: true,
+            },
+        )
+    };
+    let output = preview("pair").unwrap();
+    let record = read_json(&output.parent().unwrap().join("private/record.json"));
+    assert_eq!(record["job"]["paletteStrength"], 67);
+    assert_eq!(record["styleReference"]["sha256"], source.sha256);
+    assert_eq!(
+        record["secondaryStyleReference"]["sha256"],
+        background.sha256
+    );
+    let secondary = db.reference_path(&pid, &background.id).unwrap();
+    let saved = fs::read(&secondary).unwrap();
+    fs::write(&secondary, b"changed").unwrap();
+    assert!(
+        publish("tampered")
+            .unwrap_err()
+            .to_string()
+            .contains("HASH_MISMATCH")
+    );
+    assert!(
+        preview("tampered")
+            .unwrap_err()
+            .to_string()
+            .contains("HASH_MISMATCH")
+    );
+    fs::write(secondary, saved).unwrap();
     fs::write(db.image_path(&pid, &root.id).unwrap(), b"changed").unwrap();
     assert!(
         publish("second")

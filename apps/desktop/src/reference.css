@@ -14,7 +14,22 @@
 .style-reference img { width: 60px; height: 60px; }
 .style-reference > div { flex: 1; }
 .style-reference p:not(.danger) { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-.style-reference + p { margin-bottom: 12px; }
+.style-examples, .style-pickers {
+  display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 250px), 1fr)); gap: 8px;
+}
+.style-pickers { grid-template-columns: repeat(auto-fit, minmax(min(100%, 280px), 1fr)); gap: 14px; margin-top: 16px; }
+.style-pickers > .reference-picker { margin-top: 0; }
+.style-examples + p { margin-bottom: 12px; }
+.style-options { grid-column: 1 / -1; flex-wrap: wrap; gap: 6px 14px; }
+.palette-status, .style-swatch-status { color: var(--mint); font-size: 14px; font-weight: 600; }
+.style-pickers .row, .palette-control .row { flex-wrap: wrap; gap: 5px 12px; }
+.style-pickers .reference-selection img { width: 62px; height: 62px; }
+.style-pair-note { margin-top: 10px; }
+.style-pair-note button { flex-shrink: 0; }
+.palette-control { margin-top: 14px; padding: 12px 14px; border-radius: 10px; border: 1px solid var(--line); }
+.palette-control > p { margin-top: 6px; }
+.palette-control input[type="range"] { width: clamp(112px, 15vw, 185px); }
+.palette-control output { min-width: 46px; color: var(--mint); text-align: right; font-variant-numeric: tabular-nums; }
 .reference-dialog {
   width: min(480px, 90vw); max-height: 90vh; position: fixed; z-index: 11;
   left: 50%; top: 50%; transform: translate(-50%, -50%); padding: var(--space);

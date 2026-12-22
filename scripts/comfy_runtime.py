@@ -8,43 +8,84 @@ import socket
 import stat
 import subprocess
 import sys
+import sysconfig
 import time
 
 COMFY = Path(__file__).resolve().parents[1] / ".runtime" / "ComfyUI"
 VERSION = "0.49.0"
 ENVIRONMENTS = {"cuda": "venv", "cpu": "venv-cpu", "xpu": "venv-xpu"}
+MAX_SETTINGS_BYTES = 256 * 1024  # Match crates/engine/src/settings_store.rs.
+
+
+def _drive_type(root):
+    import ctypes
+    return ctypes.windll.kernel32.GetDriveTypeW(root)
+
+
+def check_local_path(path, allow_missing=False):
+    drive = path.drive.removeprefix("\\\\?\\")
+    if (not path.is_absolute() or ".." in path.parts
+            or (os.name == "nt" and (len(drive) != 2 or not drive.endswith(":")
+                                    or _drive_type(drive + "\\") not in (2, 3, 5, 6)))):
+        raise ValueError("로컬 드라이브의 절대 경로를 지정하세요. 네트워크 드라이브는 사용할 수 없습니다.")
+    for parent in (*reversed(path.parents), path):
+        try:
+            info = parent.lstat()
+        except FileNotFoundError:
+            if allow_missing:
+                return
+            raise
+        if (stat.S_ISLNK(info.st_mode) or
+                getattr(info, "st_file_attributes", 0) & stat.FILE_ATTRIBUTE_REPARSE_POINT):
+            raise ValueError("설정과 모델 폴더에는 연결 경로를 사용할 수 없습니다.")
+
+
+def _settings_object(pairs):
+    obj = dict(pairs)
+    if len(obj) != len(pairs):
+        raise ValueError("duplicate setting")
+    return obj
 
 
 def auto_settings(file):
-    if not file.exists():
+    # Match the engine's required fields, defaults and deny_unknown_fields.
+    # A damaged file must never be treated as a first launch or be rewritten.
+    check_local_path(file, allow_missing=True)
+    try:
+        with file.open("rb") as stream:
+            raw = stream.read(MAX_SETTINGS_BYTES + 1)
+    except FileNotFoundError:
         return 8188, COMFY / "models", "cuda", False
-    config = json.loads(file.read_text(encoding="utf-8-sig"))
-    if not isinstance(config, dict):
-        raise ValueError("앱의 환경 점검에서 설정을 다시 저장하세요.")
-    if config.get("dedicatedComfy") is not True:
+    error = "설정 파일 오류로 자동 시작을 중단했습니다. 앱의 환경 점검에서 설정을 확인하고 다시 저장하세요."
+    if len(raw) > MAX_SETTINGS_BYTES:
+        raise ValueError(error)
+    try:
+        config = json.loads(raw.decode("utf-8"), object_pairs_hook=_settings_object)
+    except (ValueError, RecursionError):
+        raise ValueError(error) from None
+    known = {"modelDir", "comfyPort", "lmPort", "dedicatedComfy", "serverBackend", "lowMemory"}
+    if not isinstance(config, dict) or config.keys() - known:
+        raise ValueError(error)
+    port, lm_port, models = config.get("comfyPort"), config.get("lmPort"), config.get("modelDir")
+    backend, low_memory = config.get("serverBackend", "cuda"), config.get("lowMemory", False)
+    dedicated = config.get("dedicatedComfy", False)
+    if (not all(type(p) is int and 1 <= p <= 65535 for p in (port, lm_port)) or port == lm_port
+            or not isinstance(models, str) or not isinstance(dedicated, bool)
+            or not isinstance(backend, str) or backend not in ENVIRONMENTS
+            or not isinstance(low_memory, bool)):
+        raise ValueError(error)
+    models.encode("utf-8")  # Reject unpaired surrogate escapes as serde_json does.
+    if not dedicated:
         print("공유 서버 설정입니다. 전용 서버를 자동 시작하려면 환경 점검에서 "
               "‘이 앱 전용 ComfyUI 서버’를 선택하고 저장하세요.")
         return None
-    port, models = config.get("comfyPort"), config.get("modelDir", "")
-    if (type(port) is not int or not 1 <= port <= 65535 or port == config.get("lmPort")
-            or not isinstance(models, str)):
-        raise ValueError("앱의 환경 점검에서 포트와 모델 폴더를 다시 저장하세요.")
-    backend, low_memory = config.get("serverBackend", "cuda"), config.get("lowMemory", False)
-    if (not isinstance(backend, str) or backend not in ENVIRONMENTS
-            or not isinstance(low_memory, bool)):
-        raise ValueError("앱의 환경 점검에서 서버 장치와 저메모리 설정을 다시 저장하세요.")
-    return port, Path(models.strip()) if models.strip() else COMFY / "models", backend, low_memory
+    root = Path(models.strip()) if models.strip() else COMFY / "models"
+    check_local_path(root, allow_missing=True)
+    return port, root, backend, low_memory
 
 
 def check_model_directory(models):
-    drive = models.drive.removeprefix("\\\\?\\")
-    if (not models.is_absolute() or ".." in models.parts
-            or (os.name == "nt" and (len(drive) != 2 or not drive.endswith(":")))):
-        raise ValueError("전용 서버에는 로컬 드라이브의 절대 경로를 지정하세요.")
-    for path in (*reversed(models.parents), models):
-        if (path.is_symlink() or
-                getattr(path.lstat(), "st_file_attributes", 0) & stat.FILE_ATTRIBUTE_REPARSE_POINT):
-            raise ValueError("전용 서버의 모델 폴더에는 연결 경로를 사용할 수 없습니다.")
+    check_local_path(models)
     if not models.is_dir():
         raise ValueError("모델 폴더를 확인하세요.")
     # ComfyUI also searches unet before diffusion_models and can prepend extra paths.
@@ -87,6 +128,13 @@ def device_check(backend, index):
         raise RuntimeError(f"{label}_TEST_FAILED · 계산 결과가 예상과 다릅니다.")
     print(f"PyTorch {torch.__version__} · {target} 연산 성공", file=sys.stderr)
     print(name)
+
+
+def check_interpreter():
+    if (sys.implementation.name != "cpython" or sys.version_info[:2] != (3, 12)
+            or sysconfig.get_platform() != "win-amd64" or sys.prefix == sys.base_prefix):
+        raise RuntimeError("PYTHON_VENV · 전용 환경에 CPython 3.12 Windows x64가 필요합니다. "
+                           "Setup-Comfy.ps1 -CheckPython 으로 선택한 환경을 점검하세요.")
 
 
 def selected_token(index):
@@ -162,6 +210,7 @@ def start(port, models, index, automatic, backend="cuda", low_memory=False):
     # Auto mode may have been bootstrapped by another venv. Never fall back to
     # its torch installation when the selected backend hasn't been installed.
     python = COMFY.parent / ENVIRONMENTS[backend] / "Scripts" / "python.exe"
+    check_local_path(python, allow_missing=True)
     if not python.is_file():
         raise RuntimeError(f"먼저 scripts/Setup-Comfy.ps1 -RuntimeOnly -Backend {backend} 를 실행하세요.")
     # Release the probe process and its allocations before ComfyUI starts.
@@ -250,6 +299,8 @@ def main():
     index = args.cuda_device
     if index is None:
         index = int(os.environ.get("GAMEART_CUDA_DEVICE", "0")) if backend == "cuda" else 0
+    if args.action in ("list", "check"):
+        check_interpreter()
     if args.action == "list":
         device_check(backend, None)
     elif args.action == "check":

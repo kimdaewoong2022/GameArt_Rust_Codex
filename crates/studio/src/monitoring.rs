@@ -51,6 +51,9 @@ fn compatible_jobs(conn: &Connection, trial: &Job) -> Result<Vec<String>> {
             || peer.low_memory != original.low_memory
             || peer.reference_id != original.reference_id
             || peer.style_reference_id != original.style_reference_id
+            || peer.secondary_style_reference_id != original.secondary_style_reference_id
+            || peer.palette_strength != original.palette_strength
+            || peer.use_style_swatches != original.use_style_swatches
             || (peer.batch_id != original.batch_id && peer.seed != original.seed)
             || (peer.face_mask.is_some() && trial.width != trial.height)
         {

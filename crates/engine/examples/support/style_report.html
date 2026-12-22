@@ -1,0 +1,43 @@
+<!doctype html>
+<html lang="ko">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>바람곶 항해일지 · 캐릭터와 배경 화풍 비교</title>
+<style>
+*{box-sizing:border-box}body{margin:0 auto;padding:2vw;color:#172f41;max-width:1750px;background:#fcfaf4;font:16px/1.55 "Malgun Gothic",sans-serif}
+h1,h2{letter-spacing:-.055em;line-height:1.3}h1{font-size:clamp(30px,4vw,55px);margin:.4em 0}h2{margin:1em 0 .6em}
+small,summary,a{font-weight:bold;color:#16675f}small{font-size:14px;letter-spacing:normal}h2 small{margin-left:10px}
+.overview{display:grid;grid-template-columns:1fr 1fr;gap:32px}header{padding-top:15px}
+table{border-collapse:collapse;text-align:right;width:100%;font-variant-numeric:tabular-nums;margin:12px 0}
+th:first-child{text-align:left}th,td{border-bottom:1px solid #bed2c9;padding:.55em}thead,tr:last-child{background:#e6f0e9}
+summary{cursor:pointer;padding:12px 0}details{border-bottom:1px solid #ccd9cc}details p{font-size:14px;white-space:pre-wrap;overflow-wrap:anywhere}
+figure{margin:0;min-width:0}figcaption{font-weight:bold;text-align:center;font-size:15px;padding:8px 0}
+img{width:100%;display:block;object-fit:contain;background:#f4f1e9}.person img{height:min(37vw,72vh)}.place img{aspect-ratio:16/9}
+.refs{display:grid;grid-template-columns:1fr 2fr;gap:6px}.refs img{height:min(19vw,290px)}
+.grid{display:grid;gap:10px;grid-template-columns:repeat(4,minmax(0,1fr))}
+nav{position:sticky;top:0;background:#163746;margin-top:24px;padding:12px 16px;color:white;display:flex;flex-wrap:wrap;align-items:center;gap:12px}nav a{color:#e4f2ea;white-space:nowrap}
+select{font:inherit;color:#163746;border:0;background:white;border-radius:4px;padding:6px}section{scroll-margin-top:90px}
+body[data-view=default] :is(.c2,.c3),body[data-view=full] :is(.c4,.c5),body[data-view=palette] :is(.c0,.c1){display:none}
+body[data-view=all] .grid{grid-template-columns:repeat(3,minmax(0,1fr))}
+@media(max-width:900px){.overview{grid-template-columns:1fr;gap:8px}.grid,body[data-view=all] .grid{grid-template-columns:1fr 1fr}.person img{height:66vw}.refs img{height:34vw}body{font-size:14px}nav{gap:6px;padding:8px}section{scroll-margin-top:115px}th,td{padding:4px}}
+</style>
+<body data-view="default">
+<div class="overview">
+<header><small>GAMEART STUDIO　 /　 해양 어드벤처　 /　 과슈 일러스트</small>
+<h1>바람곶 항해일지</h1>
+<p>같은 모델과 시드로 생성한 12쌍을 비교하세요. P0는 공통 문구, P1은 문구와 정물화 한 장, P2는 문구와 아래 그림 두 장을 썼습니다.</p>
+<div class="refs">
+<figure><a href="{{source1}}"><img alt="항구 우편배달부" src="{{source1}}"></a><figcaption>캐릭터 기준</figcaption></figure>
+<figure><a href="{{source2}}"><img alt="해안 물레방앗간" src="{{source2}}"></a><figcaption>배경 기준</figcaption></figure>
+</div></header>
+<div><h2>색상 분포의 평균 겹침</h2>
+<table><thead><tr><th>비교 조건</th><th>인물과 배경</th><th>같은 소재</th><th>종류별 기준</th></tr></thead>
+<tbody>{{rows}}</tbody></table>
+<p>전체와 부분은 두 기준 그림의 전달 방식입니다. 각 방식의 보정 전과 60% 이미지는 같은 생성 원본에서 나왔습니다. 그림을 누르면 크게 볼 수 있습니다.</p>
+<details><summary>측정 기준과 주의점</summary><p>RGB가 모두 225 이상인 픽셀을 빼고 각 채널을 8개 구간으로 나눴습니다. 두 이미지에서 공통으로 차지하는 색상 비율을 더했습니다. 인물과 배경은 36쌍, 같은 소재는 시드 두 개씩 6쌍, 종류별 기준은 결과마다 같은 종류의 대표 그림과 비교한 12쌍의 평균입니다. 측정값이 높아도 표본 속 인물이나 구도가 그대로 옮겨졌다면 새 소재로 쓰기 어렵습니다.</p>
+<p>60% 비교에는 같은 서버 출력에 최종 보정 코드를 다시 적용했습니다. 생성 시 저장한 이미지와 비교한 최대 채널 차이는 255단계 중 {{difference}}입니다. 아래 프롬프트에서 각 작업에 최초 저장된 이미지도 열 수 있습니다.</p>
+<a href="comparison/metrics.json">수치와 원본 해시</a> · <a href="p2-jobs.json">생성 기록</a> · <a href="compare.html">P0·P1 상세</a></details>
+</div></div>
+<nav><label>비교 방식　<select onchange="document.body.dataset.view=this.value">
+<option value="default">P0 · P1 · 부분 참조 전후</option><option value="full">P0 · P1 · 전체 참조 전후</option><option value="palette">전체와 부분 · 보정 전후</option><option value="all">여섯 조건 모두</option>
+</select></label><a href="#s43101">등대지기</a><a href="#s43111">조선공</a><a href="#s43121">항해사</a><a href="#s43131">등대 마을</a><a href="#s43141">조선소</a><a href="#s43151">관측소</a></nav>

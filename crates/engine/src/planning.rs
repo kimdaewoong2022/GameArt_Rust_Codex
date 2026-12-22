@@ -23,6 +23,9 @@ pub(super) fn default_project_style() -> bool {
 pub(super) fn language_style(style: &Style, enabled: bool) -> Value {
     let mut text = style.clone();
     let has_image = text.style_reference_id.take().is_some();
+    text.secondary_style_reference_id = None;
+    text.palette_strength = 0;
+    text.use_style_swatches = false;
     let mut data = json!(text);
     if enabled && has_image {
         data["imageReference"] = json!(true);
@@ -141,7 +144,7 @@ fn generate(
 
 impl Engine {
     pub fn lm_models(&self) -> Result<Vec<String>> {
-        let result = Local::new(self.settings().lm_port)?.read("/v1/models")?;
+        let result = Local::new(self.connection_settings()?.lm_port)?.read("/v1/models")?;
         Ok(result["data"]
             .as_array()
             .context("LM Studio 응답 오류")?
@@ -182,7 +185,7 @@ impl Engine {
         let _gpu = self
             .gpu_lock()?
             .context("생성 중입니다. 완료 후 다시 시도하세요.")?;
-        let port = self.settings().lm_port;
+        let port = self.connection_settings()?.lm_port;
         ensure!(
             self.lm_models()?.contains(&input.model_id),
             "사용할 수 없는 LM Studio 모델입니다."

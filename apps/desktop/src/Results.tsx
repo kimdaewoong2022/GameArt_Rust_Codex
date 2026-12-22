@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState } from "react";
 import { ArrowRight, CircleX, Eye, FileImage, Images, ListVideo, Pause, Play, RotateCw, ScanEye, Trash2, Undo2 } from "lucide-react";
 import { api, type Diagnosis, type Job, type Snapshot } from "./api";
-import { awaitingCheck, editAvailable, isTrashed, jobName, pending, successful, timestamp, variants } from "./plan";
+import { awaitingCheck, editAvailable, isTrashed, jobName, pending, styleNote, successful, timestamp, variants } from "./plan";
 import { useReferences } from "./ReferencePicker";
 import { useImage } from "./useImage";
 import { AssetAction, type MoveAsset } from "./AssetAction";
@@ -118,17 +118,18 @@ export function Queue({ snapshot, busy, open, reuse, workshop, perform, move, di
         <QueuePagination page={current} pages={pages} size={pageSize} total={visible.length}
           goTo={goTo} resize={size => { setPageSize(size); goTo(1); }} />
         {visible.slice(start, start + pageSize).map(job => {
+          const missing = job.state === "needs_review" && job.error?.startsWith("OUTPUT_MISSING");
           const verify = ["uncertain", "needs_review"].includes(job.state);
           return <article key={job.id} className="job">
             <div className="job-row">
               <div>
                 <strong>{jobName(job)}</strong>
-                <small>{job.mode === "real" ? "실제 생성" : "시뮬레이션"}{job.lowMemory && " · 저메모리"} · 스타일 v{job.version}{job.styleReferenceId && " · 화풍 이미지"} · {job.width} × {job.height}</small>
+                <small>{job.mode === "real" ? "실제 생성" : "시뮬레이션"}{job.lowMemory && " · 저메모리"} · 스타일 v{job.version}{styleNote(job)} · {job.width} × {job.height}</small>
               </div>
               <div><code>{job.seed}</code><small>{trash ? `${timestamp(job.trashedAt!)} 이동`
                 : `${timestamp(job.createdAt)} · 시도 ${job.attempt}`}</small></div>
               <span className={`tag ${attention(job) ? "warn" : pending(job) ? "accent" : successful(job) ? "ok" : ""}`}>
-                {trash ? "휴지통" : awaitingCheck(job) ? "자동 검사 대기" : states[job.state] ?? job.state}
+                {trash ? "휴지통" : missing ? "원본 복구 필요" : awaitingCheck(job) ? "자동 검사 대기" : states[job.state] ?? job.state}
               </span>
               {trash ? <div className="actions">
                 <button className="icon" onClick={() => open(job)} title="보관 정보 보기" aria-label="보관 정보 보기"><Eye /></button>
@@ -149,9 +150,11 @@ export function Queue({ snapshot, busy, open, reuse, workshop, perform, move, di
             </div>
             {!awaitingCheck(job) && <JobProgress job={job} />}
             {successful(job) && job.quality && !awaitingCheck(job) && <small className={manualCheck(job) ? "quality warn" : "quality"}>자동 검사 · {job.quality}</small>}
-            {verify && <p className="warn">중복 방지를 위해 자동 재전송하지 않습니다. ComfyUI 이력에서 작업 {job.id}을 확인하세요.</p>}
+            {missing && <p className="warn">앱을 닫고 프로젝트의 originals/{job.id}.png에 같은 원본을 복원한 뒤 다시 실행하세요.
+              등록한 해시와 크기가 일치하는 정상 PNG만 복구됩니다. 원본이 없다면 백업·복원에서 별도 프로젝트로 복원하세요.</p>}
+            {verify && !missing && <p className="warn">중복 방지를 위해 자동 재전송하지 않습니다. ComfyUI 이력에서 작업 {job.id}을 확인하세요.</p>}
             {job.error && <p className="danger">{job.error}</p>}
-            {job.state === "needs_review" && <Resolve {...{ job, id, busy, perform }} />}
+            {job.state === "needs_review" && !missing && <Resolve {...{ job, id, busy, perform }} />}
             {job.state === "failed" && (job.error?.includes("GPU_OOM") || job.error?.includes("RAM_OOM")) &&
               (activeTrials.has(job.id) ? <p>연결된 축소 작업을 확인하세요.</p> :
               <Reduce {...{ job, id, perform }} busy={busy || !!offer} />)}
@@ -193,7 +196,7 @@ function Thumbnail({ projectId, job, open, move }: {
       {error && <p className="danger">{error}</p>}
       <div className="row">
         <div><strong>{jobName(job)}</strong>
-          <small>{trashed ? timestamp(job.trashedAt!) + " 이동" : `시드 ${job.seed} · v${job.version}${job.styleReferenceId ? " · 화풍 이미지" : ""}`}</small>
+          <small>{trashed ? timestamp(job.trashedAt!) + " 이동" : `시드 ${job.seed} · v${job.version}${styleNote(job)}`}</small>
           {job.quality && <small className={manualCheck(job) ? "warn" : ""}>{job.retryOf && "재생성 · "}{job.quality}</small>}
         </div>
         {!trashed && <span className={`tag ${review === "채택" ? "ok" : ""}`}>{review}</span>}

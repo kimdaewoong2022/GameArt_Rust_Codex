@@ -11,6 +11,178 @@ fn automatic(studio: &Studio, pid: &str) -> Batch {
 }
 
 #[test]
+fn ordinary_trial_failure_pauses_before_any_full_size_sibling_even_after_restart() {
+    let (root, studio, pid) = open();
+    let request = automatic(&studio, &pid);
+    studio.enqueue_character_set(&pid, vec![request]).unwrap();
+    let first = claim(&studio, &pid);
+    studio.fail(&pid, &first.id, "GPU_OOM", false).unwrap();
+    let trial = studio.reduced_job(&pid, &first.id, 624, 912).unwrap();
+    studio.pause_queue(&pid, false).unwrap();
+    assert_eq!(claim(&studio, &pid).id, trial.id);
+    studio.submitted(&pid, &trial.id, "failed", 8188).unwrap();
+    studio.running(&pid, &trial.id).unwrap();
+    studio
+        .fail(&pid, &trial.id, "INFERENCE_FAILED", false)
+        .unwrap();
+    assert!(studio.claim_next(&pid, true).unwrap().is_none());
+    drop(studio);
+
+    let studio = Studio::open(&root.path().join("게임 아트 작업실")).unwrap();
+    let state = studio.snapshot(&pid).unwrap();
+    assert!(state.paused && state.reduction_offer.is_none());
+    assert_eq!(state.jobs[3].state, "failed");
+    assert_eq!(state.jobs[3].error.as_deref(), Some("INFERENCE_FAILED"));
+    for peer in &state.jobs[1..=2] {
+        assert_eq!(peer.state, "queued");
+        assert_eq!(peer.attempt, 0);
+        assert_eq!((peer.width, peer.height), (832, 1216));
+    }
+    studio.retry_job(&pid, &trial.id).unwrap();
+    assert!(studio.claim_next(&pid, true).unwrap().is_none());
+    studio.pause_queue(&pid, false).unwrap();
+    assert_eq!(claim(&studio, &pid).id, trial.id);
+}
+
+#[test]
+fn rights_revoked_during_trial_review_finish_the_check_without_a_retry() {
+    let (root, studio, pid) = open();
+    let request = automatic(&studio, &pid);
+    studio.enqueue_character_set(&pid, vec![request]).unwrap();
+    let first = claim(&studio, &pid);
+    studio.fail(&pid, &first.id, "GPU_OOM", false).unwrap();
+    let trial = studio.reduced_job(&pid, &first.id, 624, 912).unwrap();
+    studio.pause_queue(&pid, false).unwrap();
+    assert_eq!(finish_next(&studio, &pid).id, trial.id);
+    studio
+        .record_rights(
+            &pid,
+            &trial.id,
+            RightsInput {
+                status: "revoked".into(),
+                ..approval("model:flux-2-klein-4b")
+            },
+        )
+        .unwrap();
+    studio.resolve_reduction(&pid, &trial.id, false).unwrap();
+    studio.enqueue_batch(&pid, batch("simulation")).unwrap();
+    studio.pause_queue(&pid, false).unwrap();
+    assert_eq!(studio.pending_check(&pid).unwrap().unwrap().id, trial.id);
+    studio
+        .record_check(&pid, &trial.id, Ok(Some("구도")))
+        .unwrap();
+    drop(studio);
+
+    let studio = Studio::open(&root.path().join("게임 아트 작업실")).unwrap();
+    assert!(studio.pending_check(&pid).unwrap().is_none());
+    let state = studio.snapshot(&pid).unwrap();
+    assert_eq!(state.jobs.len(), 5);
+    let verdict = state.jobs[3].quality.as_deref().unwrap();
+    assert!(verdict.starts_with("수동 검수 필요") && verdict.contains("권리 제한"));
+    assert_eq!(state.jobs[3].state, "succeeded");
+    let next = studio.claim_next(&pid, false).unwrap().unwrap();
+    assert_eq!(next.mode, "simulation");
+}
+
+fn test_png(width: u32, value: u8) -> Vec<u8> {
+    let image = image::GrayImage::from_pixel(width, 512, image::Luma([value]));
+    let mut buffer = std::io::Cursor::new(Vec::new());
+    image
+        .write_to(&mut buffer, image::ImageFormat::Png)
+        .unwrap();
+    buffer.into_inner()
+}
+
+#[test]
+fn missing_original_recovers_only_an_exact_decodable_png_of_the_recorded_size() {
+    let (root, studio, pid) = open();
+    let base = root.path().join("게임 아트 작업실");
+    let png = test_png(512, 0);
+    let wrong_size = test_png(496, 0);
+    let invalid = &png[..png.len() / 2];
+    let mut files = Vec::new();
+    for (data, pending_check) in [
+        (png.as_slice(), false),
+        (wrong_size.as_slice(), false),
+        (invalid, false),
+        (png.as_slice(), true),
+    ] {
+        if pending_check {
+            let mut request = automatic(&studio, &pid);
+            request.views.truncate(1);
+            request.width = 512;
+            request.height = 512;
+            studio.enqueue_character_set(&pid, vec![request]).unwrap();
+        } else {
+            let request = Batch {
+                width: 512,
+                height: 512,
+                ..batch("real")
+            };
+            studio.enqueue_batch(&pid, request).unwrap();
+        }
+        let j = claim(&studio, &pid);
+        studio.submitted(&pid, &j.id, &j.id, 8188).unwrap();
+        studio.saving(&pid, &j.id).unwrap();
+        let path = studio.image_path(&pid, &j.id).unwrap();
+        fs::write(&path, data).unwrap();
+        let result = Output {
+            sha256: format!("{:x}", Sha256::digest(data)),
+            width: j.width,
+            height: j.height,
+            ..output()
+        };
+        studio.succeed(&pid, &j.id, result).unwrap();
+        if !pending_check {
+            studio.review_asset(&pid, &j.id, approved()).unwrap();
+        }
+        fs::remove_file(&path).unwrap();
+        files.push(path);
+    }
+    drop(studio);
+    let studio = Studio::open(&base).unwrap();
+    let missing = studio.snapshot(&pid).unwrap().jobs;
+    assert!(
+        missing.iter().all(|j| j.state == "needs_review"
+            && j.error.as_deref().unwrap().starts_with("OUTPUT_MISSING"))
+    );
+    drop(studio);
+
+    // A different valid PNG has the right size but the wrong digest. The other two
+    // have the recorded digest but cannot validate as a 512 × 512 PNG.
+    fs::write(&files[0], test_png(512, 1)).unwrap();
+    fs::write(&files[1], &wrong_size).unwrap();
+    fs::write(&files[2], invalid).unwrap();
+    fs::create_dir(&files[3]).unwrap();
+    let studio = Studio::open(&base).unwrap();
+    for (prior, j) in missing.iter().zip(studio.snapshot(&pid).unwrap().jobs) {
+        assert_eq!(j.sequence, prior.sequence);
+        assert_eq!(j.state, "needs_review");
+    }
+    assert!(studio.recoverable(&pid).unwrap().is_none());
+    drop(studio);
+
+    fs::write(&files[0], &png).unwrap();
+    fs::remove_dir(&files[3]).unwrap();
+    fs::write(&files[3], &png).unwrap();
+    let studio = Studio::open(&base).unwrap();
+    let jobs = studio.snapshot(&pid).unwrap().jobs;
+    let restored = &jobs[0];
+    assert_eq!(restored.state, "succeeded");
+    assert_eq!(restored.sequence, missing[0].sequence + 1);
+    assert_eq!(restored.attempt, 1);
+    assert_eq!(restored.latest_review_status.as_deref(), Some("approved"));
+    assert!(restored.error.is_none());
+    assert!(jobs[1..3].iter().all(|j| j.state == "needs_review"));
+    assert_eq!(jobs[3].state, "succeeded");
+    let verdict = jobs[3].quality.as_deref().unwrap();
+    assert!(verdict.starts_with("수동 검수 필요"));
+    assert!(studio.pending_check(&pid).unwrap().is_none());
+    assert!(studio.claim_next(&pid, true).unwrap().is_none());
+    assert_eq!(fs::read(&files[0]).unwrap(), png);
+}
+
+#[test]
 fn prior_recipes_remain_standard_and_cannot_change_profile_under_the_same_id() {
     let (_root, studio, pid) = open();
     let mut legacy = batch("real");

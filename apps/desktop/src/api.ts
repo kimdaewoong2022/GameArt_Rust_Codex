@@ -1,9 +1,14 @@
 import { Channel, invoke } from "@tauri-apps/api/core";
 import type { Field } from "./prompt/catalog";
 
-export interface Style {
-  technique?: string;
+export interface StyleImages {
   styleReferenceId?: string;
+  secondaryStyleReferenceId?: string;
+  useStyleSwatches?: boolean;
+  paletteStrength?: number;
+}
+export interface Style extends StyleImages {
+  technique?: string;
   palette: string;
   line: string;
   detail: string;
@@ -132,8 +137,7 @@ interface Output {
   serverVersion: string;
   elapsedMs: number;
 }
-export interface Job extends Omit<Batch, "views" | "seeds" | "excluded"> {
-  styleReferenceId?: string;
+export interface Job extends Omit<Batch, "views" | "seeds" | "excluded">, StyleImages {
   id: string;
   view: string;
   seed: string;
@@ -213,7 +217,7 @@ export interface Diagnosis {
   ready: boolean;
   editReady: boolean;
   lowMemoryEditReady?: boolean;
-  status: "READY" | "MODEL_ONLY" | "BLOCKED";
+  status: "READY" | "MODEL_ONLY" | "BLOCKED" | "SETTINGS_INVALID";
   hardware?: Hardware;
   server?: ServerStats | null;
   fingerprint?: string;

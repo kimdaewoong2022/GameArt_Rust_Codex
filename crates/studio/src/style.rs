@@ -2,21 +2,40 @@ use std::borrow::Cow;
 
 use rusqlite::{Connection, OptionalExtension, params};
 
-use crate::{Error, ProjectInput, Result, Studio, Style};
+use crate::{Error, ProjectInput, Reference, Result, Studio, Style};
 
-// The style reference comes last, after the optional content and face images.
+// Style references come last, after the optional content and face images.
 const IMAGE_DIRECTIONS: [&str; 3] = [
     "Create a new illustration in the art style of Image 1. Borrow only the brushwork, outlines, color relationships and shading. Use the subject and composition described below.",
     "Use Image 2 only for brushwork, outlines, color relationships and shading. Keep the subject and composition instructions for Image 1.",
     "Use Image 3 only for brushwork, outlines, color relationships and shading. Keep the subject and composition instructions for Image 1.",
 ];
 
-pub(super) fn image_direction(batch: &crate::Batch) -> &'static str {
+const PAIRED_DIRECTIONS: [&str; 3] = [
+    "Create a new illustration. Use Image 1 (character) and Image 2 (environment) together only for their shared linework, brush texture, colors and shading. Draw only the subject and composition described below.",
+    "Use Image 2 (character) and Image 3 (environment) together only for their shared linework, brush texture, colors and shading. Keep the subject and composition instructions for Image 1.",
+    "Use Image 3 (character) and Image 4 (environment) together only for their shared linework, brush texture, colors and shading. Keep the subject and face instructions for Images 1 and 2.",
+];
+
+const SWATCH_DIRECTIONS: [&str; 3] = [
+    "Paint one entirely new continuous illustration. The two style studies in Images 1 and 2 are only samples of paper, line quality, brushwork and color. Use the following subject and layout.",
+    "Paint one continuous illustration. The two style studies in Images 2 and 3 are only samples of paper, line quality, brushwork and color. Keep the subject and composition instructions for Image 1.",
+    "Paint one continuous illustration. The two style studies in Images 3 and 4 are only samples of paper, line quality, brushwork and color. Keep the subject and face instructions for Images 1 and 2.",
+];
+
+pub(super) fn image_direction(batch: &crate::Batch, style: &Style) -> &'static str {
     let extra_face = batch
         .identity
         .as_ref()
         .is_some_and(|edit| edit.mode != "expression");
-    IMAGE_DIRECTIONS[usize::from(batch.reference_id.is_some()) + usize::from(extra_face)]
+    let directions = if style.use_style_swatches {
+        &SWATCH_DIRECTIONS
+    } else if style.secondary_style_reference_id.is_some() {
+        &PAIRED_DIRECTIONS
+    } else {
+        &IMAGE_DIRECTIONS
+    };
+    directions[usize::from(batch.reference_id.is_some()) + usize::from(extra_face)]
 }
 
 fn negated(prefix: &str) -> bool {
@@ -106,10 +125,29 @@ pub(super) fn revision(conn: &Connection, pid: &str, version: u32) -> Result<Sty
         )
         .optional()?
         .ok_or(Error::Invalid("이 프로젝트에 해당 스타일 버전이 없습니다."))?;
-    Ok(serde_json::from_str::<ProjectInput>(&json)?.style)
+    let input = serde_json::from_str::<ProjectInput>(&json)?;
+    input.validate()?;
+    Ok(input.style)
 }
 
 impl Style {
+    // Two separate registrations can contain the same underlying PNG. Do not
+    // count that as a pair, even when loading an older saved revision.
+    pub(super) fn confirmed_images(&self, conn: &Connection) -> Result<Vec<Reference>> {
+        let images = self
+            .style_reference_ids()
+            .map(|rid| crate::references::confirmed(conn, rid))
+            .collect::<Result<Vec<_>>>()?;
+        if let [a, b] = &images[..]
+            && a.sha256 == b.sha256
+        {
+            return Err(Error::Invalid(
+                "캐릭터와 배경의 화풍 이미지가 동일합니다. 다른 그림을 선택하세요.",
+            ));
+        }
+        Ok(images)
+    }
+
     fn fields(&self) -> impl Iterator<Item = (&'static str, &'static str, &str)> {
         [
             ("Art style:", "아트 스타일", self.technique.trim()),
@@ -166,6 +204,8 @@ impl Style {
         if self.style_reference_id.is_some() {
             while let Some(rest) = IMAGE_DIRECTIONS
                 .iter()
+                .chain(&PAIRED_DIRECTIONS)
+                .chain(&SWATCH_DIRECTIONS)
                 .find_map(|s| body.trim_start().strip_prefix(s))
             {
                 body = Cow::Owned(rest.trim_start().to_owned());

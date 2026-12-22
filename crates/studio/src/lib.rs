@@ -183,6 +183,7 @@ pub struct Studio {
     base: PathBuf,
     _owner: File,
     unsupported: BTreeMap<String, i64>,
+    unavailable: BTreeMap<String, &'static str>,
 }
 
 impl Studio {
@@ -198,54 +199,79 @@ impl Studio {
             base: base.canonicalize()?,
             _owner: owner,
             unsupported: BTreeMap::new(),
+            unavailable: BTreeMap::new(),
         };
         for pid in studio.project_ids()? {
-            // Never open a newer project's DB for writing, even for WAL recovery.
-            let probe = Connection::open_with_flags(
-                database_path(&studio.folder(&pid)?, false)?,
-                OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NOFOLLOW,
-            )?;
-            match schema_version(&probe) {
+            // Root lock and enumeration errors are global. A single unreadable
+            // project must not deny access to the remaining projects or backups.
+            match studio.open_project(&pid) {
+                Ok(()) => {}
                 Err(Error::UnsupportedSchema(version)) => {
                     studio.unsupported.insert(pid, version);
-                    continue;
                 }
-                result => {
-                    result?;
+                Err(error) => {
+                    let reason = match error {
+                        Error::UnsafePath => "프로젝트 경로 또는 식별자를 확인하세요.",
+                        Error::StorageFull => "저장 공간을 확보하세요.",
+                        Error::Io(_) => "프로젝트 파일과 접근 권한을 확인하세요.",
+                        _ => "프로젝트 DB 또는 저장된 작업을 읽을 수 없습니다.",
+                    };
+                    studio.unavailable.insert(pid, reason);
                 }
             }
-            drop(probe);
-            let mut conn = studio.connection(&pid)?;
-            let version = schema_version(&conn)?;
-            if version < MIGRATIONS.len() {
-                // Keep a consistent pre-migration DB including WAL changes. Never
-                // replace an earlier snapshot or include it in an asset export.
-                let snapshot = tempfile::Builder::new()
-                    .prefix(&format!("before-v{version}-"))
-                    .suffix(".sqlite")
-                    .tempfile_in(studio.folder(&pid)?)?;
-                conn.backup(rusqlite::MAIN_DB, snapshot.path(), None)?;
-                snapshot.as_file().sync_all()?;
-                snapshot.keep().map_err(|e| e.error)?;
-                let tx = conn.transaction_with_behavior(Immediate)?;
-                for migration in &MIGRATIONS[version..] {
-                    tx.execute_batch(migration)?;
-                }
-                tx.commit()?;
-            }
-            studio.recover(&pid)?;
         }
         Ok(studio)
+    }
+
+    pub fn unavailable_projects(&self) -> &BTreeMap<String, &'static str> {
+        &self.unavailable
+    }
+
+    fn open_project(&self, pid: &str) -> Result<()> {
+        let probe = Connection::open_with_flags(
+            database_path(&self.folder(pid)?, false)?,
+            OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NOFOLLOW,
+        )?;
+        schema_version(&probe)?;
+        if probe.query_row("PRAGMA quick_check(1)", [], |r| r.get::<_, String>(0))? != "ok"
+            || project(&probe)?.id != pid
+        {
+            return Err(Error::Invalid("프로젝트 DB 내용을 확인하세요."));
+        }
+        drop(probe);
+        let mut conn = self.connection(pid)?;
+        let version = schema_version(&conn)?;
+        if version < MIGRATIONS.len() {
+            // Keep a consistent pre-migration DB including WAL changes. Never
+            // replace an earlier snapshot or include it in an asset export.
+            let snapshot = tempfile::Builder::new()
+                .prefix(&format!("before-v{version}-"))
+                .suffix(".sqlite")
+                .tempfile_in(self.folder(pid)?)?;
+            conn.backup(rusqlite::MAIN_DB, snapshot.path(), None)?;
+            snapshot.as_file().sync_all()?;
+            snapshot.keep().map_err(|e| e.error)?;
+            let tx = conn.transaction_with_behavior(Immediate)?;
+            for migration in &MIGRATIONS[version..] {
+                tx.execute_batch(migration)?;
+            }
+            tx.commit()?;
+        }
+        drop(conn);
+        // Validate persisted jobs before handing the project to the queue worker.
+        self.snapshot(pid)?;
+        self.recover(pid)
     }
 
     fn project_ids(&self) -> Result<Vec<String>> {
         let mut ids = Vec::new();
         for entry in fs::read_dir(&self.base)? {
             let name = entry?.file_name();
-            if let Some(s) = name
-                .to_str()
-                .filter(|s| check_id(s).is_ok() && !self.unsupported.contains_key(*s))
-            {
+            if let Some(s) = name.to_str().filter(|s| {
+                check_id(s).is_ok()
+                    && !self.unsupported.contains_key(*s)
+                    && !self.unavailable.contains_key(*s)
+            }) {
                 ids.push(s.to_owned());
             }
         }
@@ -257,6 +283,9 @@ impl Studio {
         check_id(pid)?;
         if let Some(&version) = self.unsupported.get(pid) {
             return Err(Error::UnsupportedSchema(version));
+        }
+        if let Some(reason) = self.unavailable.get(pid) {
+            return Err(Error::Invalid(reason));
         }
         dir(self.base.join(pid))
     }
@@ -312,15 +341,12 @@ impl Studio {
         input.validate()?;
         let mut conn = self.connection(pid)?;
         let tx = conn.transaction_with_behavior(Immediate)?;
-        let _image = if let Some(rid) = &input.style.style_reference_id {
-            let path = self.checked_reference(&tx, pid, rid)?;
-            Some(paths::verified_image(
-                &path,
-                &references::confirmed(&tx, rid)?.sha256,
-            )?)
-        } else {
-            None
-        };
+        // Hold the verified files through the commit for both roles.
+        let mut images = Vec::new();
+        for image in input.style.confirmed_images(&tx)? {
+            let path = self.checked_reference(&tx, pid, &image.id)?;
+            images.push(paths::verified_image(&path, &image.sha256)?);
+        }
         tx.execute(
             "UPDATE projects SET active_version=active_version+1 WHERE id=?1",
             [pid],

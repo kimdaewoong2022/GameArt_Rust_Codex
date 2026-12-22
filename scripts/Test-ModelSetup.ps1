@@ -1,5 +1,6 @@
 #requires -Version 7.0
-# Exercise only the local verification and registration paths with tiny files.
+# Exercise local verification and registration with tiny files and mocked probes.
+param([switch] $MockOnly)
 $ErrorActionPreference = 'Stop'
 
 function Assert-SetupFailure([string[]] $Expected, [scriptblock] $Run) {
@@ -13,6 +14,31 @@ function Assert-SetupFailure([string[]] $Expected, [scriptblock] $Run) {
     }
     throw "Setup should have failed with $($Expected[0])"
 }
+
+# Only inspect PowerShell metadata. The mock-only path neither creates files
+# nor invokes the installer. Full registration, copy and hard-link tests run by default.
+$parameters = (Get-Command "$PSScriptRoot/Setup-Comfy.ps1").Parameters
+foreach ($option in 'VerifyOnly','VerifyInstalled','CheckPython','RegisterOnly','RuntimeOnly') {
+    if (!$parameters.ContainsKey($option)) { throw "Missing installation option $option" }
+}
+& {
+    function Invoke-RestMethod {
+        param($Uri, $Method, [switch] $NoProxy, $MaximumRedirection, $TimeoutSec)
+        if ($Uri -ne 'http://127.0.0.1:8189/system_stats' -or $Method -ne 'Get' -or
+            !$NoProxy -or $MaximumRedirection -ne 0 -or $TimeoutSec -ne 5) { throw 'Unexpected request' }
+        if ($offline) { throw 'offline' }
+        @{ system = @{ comfyui_version = $version } }
+    }
+    $check = { & "$PSScriptRoot/Start-Comfy.ps1" -CheckServer -Port 8189 6>$null }
+    $offline = $false
+    $version = '0.49.0'
+    & $check
+    foreach ($version in '0.48.0','0.49.1',$null) { Assert-SetupFailure 'VERSION_MISMATCH' $check }
+    $offline = $true
+    Assert-SetupFailure 'SERVER_OFFLINE' $check
+}
+Write-Host 'Setup options and mocked shared server checks passed.'
+if ($MockOnly) { return }
 
 $parent = [IO.Path]::GetFullPath([IO.Path]::GetTempPath())
 $name = "gameart-models-$([guid]::NewGuid())"
@@ -54,10 +80,43 @@ try {
         [IO.File]::WriteAllText((Join-Path $source $item.filename), "fixture-$($item.subdir)")
     }
     & $verify
+    # A flat download folder passes content checks but cannot be used by the loaders.
+    Assert-SetupFailure (@('MODEL_MISSING') + $manifest.subdir) {
+        & $setup -VerifyInstalled -ModelDir $source 6>$null
+    }
+    Assert-SetupFailure 'PYTHON_REQUIRED' {
+        & $setup -CheckPython -Python (Join-Path $fixture 'missing.exe')
+    }
+    # Import the script's functions into an isolated scope through the read-only path.
+    & {
+        . $setup -VerifyOnly -ModelDir $source 6>$null
+        $aliasFile = Join-Path $fixture 'Microsoft/WindowsApps/python.exe'
+        $validFile = Join-Path $fixture 'python.exe'
+        [void][IO.Directory]::CreateDirectory([IO.Path]::GetDirectoryName($aliasFile))
+        [IO.File]::WriteAllText($aliasFile, '')
+        [IO.File]::WriteAllText($validFile, '')
+        function Get-PythonCandidates { $aliasFile; $validFile }
+        $probes = [Collections.Generic.List[string]]::new()
+        function Read-PythonIdentity([string] $Executable) { $probes.Add($Executable); $identity }
+        $identity = 'cpython 3 12 win-amd64 0'
+        if ((Get-SetupPython) -ne $validFile -or $probes.Count -ne 1 -or $probes[0] -ne $validFile) {
+            throw 'WindowsApps alias was selected or executed'
+        }
+        if (Test-PythonRuntime $validFile -RequireVenv) { throw 'Base Python accepted as venv' }
+        $identity = 'cpython 3 12 win-amd64 1'
+        if (!(Test-PythonRuntime $validFile -RequireVenv)) { throw 'Valid venv rejected' }
+        foreach ($identity in 'cpython 3 12 win32 1','cpython 3 12 win-arm64 1',
+                              'pypy 3 12 win-amd64 1','cpython 3 13 win-amd64 1') {
+            Assert-SetupFailure 'PYTHON_REQUIRED' { Get-SetupPython }
+            if (Test-PythonRuntime $validFile -RequireVenv) { throw 'Invalid venv accepted' }
+        }
+    }
     if (Test-Path -LiteralPath "$fixture/.runtime") { throw 'Verification created a runtime' }
 
     $comfy = (New-Item -ItemType Directory -Path "$fixture/.runtime/ComfyUI" -Force).FullName
     [IO.File]::WriteAllText("$comfy/main.py", '')
+    [void][IO.Directory]::CreateDirectory("$fixture/.runtime/venv-cpu")
+    Assert-SetupFailure 'PYTHON_VENV' { & $setup -CheckPython -Backend cpu -Python 'missing.exe' }
     $copy = { & $setup -RegisterOnly -ModelDir $source -CopyModels 6>$null }
     $last = Join-Path $source $manifest[-1].filename
     [IO.File]::Move($last, "$last.part")
@@ -66,12 +125,16 @@ try {
     [IO.File]::Move("$last.part", $last)
     & $copy
     & $setup -VerifyOnly -ModelDir "$comfy/models" 6>$null
+    & $setup -VerifyInstalled 6>$null
+    & $setup -VerifyInstalled -ModelDir "$comfy/models" 6>$null
     $target = Join-Path "$comfy/models" $manifest[0].subdir $manifest[0].filename
     [IO.File]::WriteAllText($first, 'changed')
     Assert-SetupFailure 'SIZE_MISMATCH' $verify
     & $setup -RegisterOnly 6>$null  # The registered copy must work without its download.
     [IO.File]::WriteAllText($first, "fixture-$($manifest[0].subdir)")
     [IO.File]::WriteAllText($target, 'bad')
+    Copy-Item -LiteralPath $first -Destination "$comfy/models"
+    Assert-SetupFailure 'SIZE_MISMATCH' { & $setup -VerifyInstalled -ModelDir "$comfy/models" 6>$null }
     Assert-SetupFailure 'SIZE_MISMATCH' $copy
     if ([IO.File]::ReadAllText($target) -ne 'bad') { throw 'Conflicting target was replaced' }
     Remove-Item -LiteralPath $target
@@ -79,7 +142,7 @@ try {
     [IO.File]::WriteAllText($first, 'linked')
     if ([IO.File]::ReadAllText($target) -ne 'linked') { throw 'Expected same-volume hard link' }
     if (Test-Path -LiteralPath "$fixture/.runtime/venv") { throw 'Registration created a venv' }
-    Write-Host 'Manual model verification and registration passed.'
+    Write-Host 'Model registration and Python selection passed.'
 } finally {
     $resolved = (Resolve-Path -LiteralPath $fixture).ProviderPath
     if ($resolved -ne (Join-Path $parent $name) -or (Get-Item -LiteralPath $resolved).LinkType) {

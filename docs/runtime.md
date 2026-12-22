@@ -2,9 +2,21 @@
 
 [소스 빌드와 시뮬레이션](../README.md#새-windows-pc에서-모델-없이-시작하기)에는 모델이 필요 없다. 실제 생성 시 아래 세 파일을 원 배포처에서 직접 받는다. 앱, 설치 스크립트와 GitHub CI는 가중치를 내려받지 않는다. 별도 기획 모델과 LM Studio는 선택 사항이다.
 
+## 다운로드 전 확인
+
+**공유 서버와 전용 서버 모두 ComfyUI 0.49.0만 지원한다.** 다른 패치 버전도 실제 생성이 차단된다. 약 16.13GB를 받기 전에 저장소 루트의 PowerShell 7에서 사용할 환경을 먼저 확인한다.
+
+기존 ComfyUI를 쓸 때는 서버가 실행 중인 로컬 포트를 지정한다. 이 명령은 `127.0.0.1`의 `/system_stats`에서 버전만 확인한다. Python이 필요 없으며 서버를 시작하거나 설정을 변경하지 않는다.
+
+~~~powershell
+.\scripts\Start-Comfy.ps1 -CheckServer -Port 8188
+~~~
+
+버전이 다르면 기존 서버를 유지하고 [전용 환경](#전용-comfyui가-필요한-경우)을 별도 포트에 준비할 수 있다. 아래 **방법 B**로 먼저 설치하면 모델 없이 선택한 장치의 PyTorch 연산까지 확인할 수 있다.
+
 ## 필수 모델 3개
 
-[Black Forest Labs 원본](https://huggingface.co/black-forest-labs/FLUX.2-klein-4B)과 [Comfy-Org 배포본](https://huggingface.co/Comfy-Org/Flux-2-Klein-4B)에서 이용 조건을 확인한다. 아래 파일명은 검증한 리비전의 다운로드 링크다. 브라우저로 받아 이름을 그대로 유지한다. 앱의 **환경 점검 → 필수 모델 직접 받기**에서도 링크를 복사할 수 있다.
+기존 서버는 [다운로드 전 확인](#다운로드-전-확인)을 먼저 진행한다. [Black Forest Labs 원본](https://huggingface.co/black-forest-labs/FLUX.2-klein-4B)과 [Comfy-Org 배포본](https://huggingface.co/Comfy-Org/Flux-2-Klein-4B)에서 이용 조건을 확인한다. 아래 표가 현재 앱에서 사용하는 파일과 리비전의 기준이다. 과거 설계서나 템플릿의 동명 VAE는 해시가 다를 수 있다. 브라우저로 받아 이름을 그대로 유지한다. 앱의 **환경 점검 → 필수 모델 직접 받기**에서도 링크를 복사할 수 있다.
 
 | models 하위 폴더 | 직접 다운로드 | 바이트 | SHA-256 |
 |---|---|---:|---|
@@ -16,39 +28,66 @@
 
 ## 기존 ComfyUI가 있는 경우
 
-1. 현재 검증한 서버 버전은 **0.49.0**이다. 기존 설치를 변경할 필요가 있으면 아래 전용 환경을 별도로 준비한다.
-2. 위 표대로 서버가 실제 사용하는 `models` 폴더의 하위 폴더에 세 파일을 둔다. 정상적인 기존 파일은 재사용한다. 서버를 다시 시작한 뒤 앱 **환경 점검**에서 `models` 폴더의 절대 경로와 포트를 지정한다. 앱은 로컬 경로만 허용하며 심볼릭 링크와 재분석 지점을 거부한다.
-3. **저장하고 다시 점검**을 누른다. 파일 크기·해시와 서버 그래프 호환성을 확인한다. 같은 이름의 다른 모델이 별도 검색 경로에서 우선되지 않는지 확인한다. 이 절차에는 전용 서버 설치 스크립트가 필요 없다.
+1. [서버 버전](#다운로드-전-확인)을 확인한 뒤 서버가 실제 사용하는 `models` 아래에 표의 세 하위 폴더와 파일을 둔다. 정상적인 기존 파일은 재사용한다. 로컬 드라이브의 절대 경로를 사용한다. 네트워크 공유와 연결된 드라이브 문자, 심볼릭 링크, 정션 등 재분석 지점은 거부한다.
+2. 아래 예시에서 실제 `models` 경로를 입력하면 하위 폴더별 파일 크기와 SHA-256을 검사한다. 전용 서버 설치나 모델 복사는 진행하지 않는다.
+
+~~~powershell
+$models = Read-Host '기존 ComfyUI의 models 폴더 절대 경로'
+.\scripts\Setup-Comfy.ps1 -VerifyInstalled -ModelDir $models
+~~~
+
+3. 앱 **환경 점검**에서 같은 `models` 경로와 포트를 지정한다. **이 앱 전용 ComfyUI 서버**를 끄고 **저장하고 다시 점검**을 누른다. 서버의 모델 목록과 노드 호환성을 확인한다. 등록이 반영되지 않으면 서버 관리자와 다시 읽을 시점을 정한다. 다른 사용자의 작업 중에 재시작하지 않는다.
+4. 앱은 지정 폴더의 해시와 서버가 나열한 파일명을 대조한다. 서버에서 실제로 읽은 파일의 경로와 해시는 확인할 수 없다. `extra_model_paths.yaml`이나 `models/unet`에서 동명 모델이 우선되지 않는지 확인한다. 공유 서버에 올린 참조 이미지와 결과, 실행 이력이 다른 사용자에게 공개될 수 있으므로 자료 사용 범위를 먼저 확인한다.
 
 ## 전용 ComfyUI가 필요한 경우
 
-PowerShell 7, Git, 64비트 Python 3.12를 준비한다. 아래 기본 설치는 CUDA 13.0을 지원하는 NVIDIA 드라이버를 사용하며 Windows 11 x64, RTX 5070 Ti 16GB에서 검증했다. [CPU와 Intel XPU](#장치-선택과-저메모리-모드)는 별도 환경으로 시험할 수 있다. 저장소 루트에서 아래 두 방법 중 하나를 사용한다.
+PowerShell 7, Git, **CPython 3.12 Windows x64**를 준비한다. 기본 설치는 CUDA 13.0을 지원하는 NVIDIA 드라이버를 사용하며 Windows 11 x64, RTX 5070 Ti 16GB에서 검증했다. [CPU와 Intel XPU](#장치-선택과-저메모리-모드)는 별도 환경으로 시험할 수 있다.
+
+### 설치 전 Python 점검
+
+저장소 루트에서 실행한다. 설치나 GPU 검사 없이 사용할 인터프리터의 경로를 표시한다. CPU 또는 XPU를 사용할 때는 검사와 설치 모두 `-Backend cpu` 또는 `-Backend xpu`를 붙인다.
+
+~~~powershell
+.\scripts\Setup-Comfy.ps1 -CheckPython
+~~~
+
+- 해당 장치의 가상환경이 있으면 그 환경을 먼저 검사한다. 없으면 PATH와 Python 등록 정보, 일반 설치 경로를 찾는다. Microsoft Store로 연결되는 WindowsApps 실행 별칭은 건너뛴다. x86, ARM64, 다른 Python 버전은 사용할 수 없다.
+- `PYTHON_REQUIRED`가 나오면 `-Python`에 실제 `python.exe`의 절대 경로를 지정한다. 예를 들어 `.\scripts\Setup-Comfy.ps1 -CheckPython -Python 'C:\Python312\python.exe'`가 성공하면 아래 설치 명령에도 같은 `-Python` 옵션을 붙인다.
+- `PYTHON_VENV`는 기존 가상환경이 유효하지 않다는 뜻이다. `-Python`을 바꿔도 기존 환경을 덮어쓰지 않는다. 해당 전용 서버의 작업을 마치고 직접 종료한 다음 [장치별 가상환경](#장치-선택과-저메모리-모드) 폴더만 다른 이름으로 보관하고 다시 설치한다. 공용 `.runtime/ComfyUI`와 모델 파일은 그대로 둔다.
 
 ### 방법 A · 파일을 한 폴더에 모아 등록
 
-세 파일을 같은 폴더에 직접 받은 후 경로를 지정한다. 다음 예시는 홈의 Downloads 폴더를 사용한다. 첫 명령은 네트워크 연결과 폴더 생성 없이 세 파일을 검증한다. 두 번째 명령은 파일을 다시 검사한 뒤 전용 서버와 의존성을 설치하고 모델을 등록한다.
+세 파일을 같은 폴더에 직접 받은 후 경로를 지정한다. 다음 예시는 홈의 Downloads 폴더를 사용한다. `-VerifyOnly`는 네트워크 연결과 폴더 생성 없이 **다운로드한 파일의 내용**을 검증한다. 세 파일이 한곳에 모여 있어도 통과한다.
 
 ~~~powershell
 $files = Join-Path $HOME 'Downloads'
 .\scripts\Setup-Comfy.ps1 -VerifyOnly -ModelDir $files
-.\scripts\Setup-Comfy.ps1 -Python python -ModelDir $files
 ~~~
 
-- 원본과 저장소가 같은 NTFS 볼륨에 있으면 기본적으로 하드 링크를 만든다. 양쪽 경로에서 파일 내용 변경을 피한다. 다른 드라이브로 등록하거나 별도 복사본이 필요하면 두 번째 명령에 `-CopyModels`를 추가한다. 이 경우 대상에 최대 약 16.13GB가 추가로 필요하다. 임시 복사본 검증 후 최종 이름으로 등록한다.
+검사가 끝나면 같은 창에서 다음 명령으로 전용 서버와 의존성을 설치하고 모델을 등록한다. 마지막 명령은 **설치 위치와 파일 내용**을 확인한다.
+
+~~~powershell
+.\scripts\Setup-Comfy.ps1 -ModelDir $files
+.\scripts\Setup-Comfy.ps1 -VerifyInstalled
+~~~
+
+- 원본과 저장소가 같은 NTFS 볼륨에 있으면 기본적으로 하드 링크를 만든다. 양쪽 경로에서 파일 내용 변경을 피한다. 다른 로컬 드라이브로 등록하거나 별도 복사본이 필요하면 설치 명령에 `-CopyModels`를 추가한다. 이 경우 대상에 최대 약 16.13GB가 추가로 필요하다. 임시 복사본 검증 후 최종 이름으로 등록한다.
 - `-ModelDir`은 파일을 한곳에 모은 폴더와 위 하위 폴더 구조를 갖춘 `models` 폴더를 모두 지원한다. 생략하면 사용자 홈의 Downloads와 저장소 루트를 순서대로 찾는다. 기존의 `-Model`은 본체 파일 하나의 경로를 별도로 지정할 때 쓴다.
 - 이미 등록된 파일은 그대로 검증한다. 잘못된 기존 파일은 덮어쓰지 않는다. `-VerifyOnly -ModelDir`은 지정한 폴더 자체를 점검한다. 전용 환경 준비 후 모델 등록만 필요하면 `.\scripts\Setup-Comfy.ps1 -RegisterOnly -ModelDir $files`를 사용한다. 이 명령은 Git과 pip를 실행하지 않는다.
 
 ### 방법 B · 서버부터 설치하고 직접 배치
 
 ~~~powershell
-.\scripts\Setup-Comfy.ps1 -RuntimeOnly -Python python
+.\scripts\Setup-Comfy.ps1 -RuntimeOnly
 ~~~
 
-설치가 끝나면 `.runtime/ComfyUI/models` 아래에 표의 하위 폴더와 이름대로 세 파일을 직접 둔다. 다음 명령으로 검사한다.
+설치가 끝나면 `.runtime/ComfyUI/models` 아래에 표의 하위 폴더와 이름대로 세 파일을 직접 둔다. 다음 명령은 `diffusion_models`, `text_encoders`, `vae`에서만 검사한다. `models` 바로 아래에만 파일을 놓으면 `MODEL_MISSING`과 필요한 경로가 표시된다.
 
 ~~~powershell
-.\scripts\Setup-Comfy.ps1 -VerifyOnly -ModelDir .runtime/ComfyUI/models
+.\scripts\Setup-Comfy.ps1 -VerifyInstalled
 ~~~
+
+위 검사는 서버를 시작하지 않는다. [서버를 시작](#실행과-종료)한 뒤 앱 **환경 점검**에서 **서버 모델과 노드 등록**도 확인한다. 실제 생성 시험은 별도로 선택한다.
 
 설치 스크립트는 [ComfyUI v0.49.0](https://github.com/Comfy-Org/ComfyUI/releases/tag/v0.49.0)의 커밋 `81ede5430d11d1b4020e8bf0d84fbf990896696e`를 확인한다. `.runtime/venv`에 CUDA 13.0용 PyTorch 2.14.1과 torchvision 0.29.1, ComfyUI 의존성을 [버전 목록](../scripts/comfy-constraints.txt)에 맞춰 설치한다. 전역 Python과 드라이버는 변경하지 않는다. [ComfyUI 자체의 라이선스](https://github.com/Comfy-Org/ComfyUI/blob/v0.49.0/LICENSE)와 가중치의 사용 조건은 별도로 관리한다. 이 저장소에는 서버나 가중치를 포함하지 않는다.
 
@@ -60,12 +99,17 @@ $files = Join-Path $HOME 'Downloads'
 | `-Backend xpu` | `.runtime/venv-xpu` | 실험용. [Intel XPU 지원 장치와 드라이버](https://docs.pytorch.org/docs/main/notes/get_start_xpu.html)가 필요하다. PyTorch에 보이는 첫 장치로 시험한다. |
 | `-Backend cpu` | `.runtime/venv-cpu` | 실험용. `--cpu`로 시스템 RAM을 사용한다. 추론 시간이 길어질 수 있다. |
 
-예를 들어 Intel XPU를 선택했다면 다음 명령을 순서대로 사용한다. 이미 준비한 세 모델과 ComfyUI 소스는 공용이다. 처음 설치하면 방법 B에 따라 모델을 등록한 뒤 서버를 시작한다. CPU를 시험하려면 각 명령의 `xpu`를 `cpu`로 바꾸고 마지막 명령의 `-LowMemory`를 생략한다.
+예를 들어 Intel XPU를 선택했다면 다음 명령을 순서대로 사용한다. 이미 준비한 세 모델과 ComfyUI 소스는 공용이다. CPU를 시험하려면 각 명령의 `xpu`를 `cpu`로 바꾸고 서버 시작 명령의 `-LowMemory`를 생략한다.
 
 ~~~powershell
-.\scripts\Setup-Comfy.ps1 -RuntimeOnly -Backend xpu -Python python
+.\scripts\Setup-Comfy.ps1 -RuntimeOnly -Backend xpu
 .\scripts\Start-Comfy.ps1 -Backend xpu -ListDevices
 .\scripts\Start-Comfy.ps1 -Backend xpu -CheckOnly
+~~~
+
+방법 B에 따라 모델을 배치하고 `-VerifyInstalled`가 성공하면 별도 창에서 XPU 서버를 시작한다.
+
+~~~powershell
 .\scripts\Start-Comfy.ps1 -Backend xpu -LowMemory
 ~~~
 
@@ -94,35 +138,31 @@ CPU·XPU 환경의 설치와 실제 생성, AMD 실기, 전용 GPU 서버의 저
 
 ## 실행과 종료
 
-설치가 끝나면 별도 PowerShell 창에서 전용 서버가 볼 수 있는 장치 목록을 확인한다. 다음은 목록의 0번 장치를 선택하는 예다. 앞의 두 명령은 서버를 시작하지 않는다. 마지막 명령은 서버를 기동한다. 다른 포트가 필요하면 `-Port 8189`처럼 지정한 뒤 앱에서도 맞춘다.
+설치가 끝나면 PowerShell 7에서 전용 서버가 볼 수 있는 장치 목록을 확인한다. 다음은 CUDA 장치 목록에서 0번을 선택해 PyTorch 연산까지 시험하는 예다. 두 명령은 서버를 시작하지 않는다.
 
 ~~~powershell
-.\scripts\Start-Comfy.ps1 -ListDevices
-.\scripts\Start-Comfy.ps1 -CheckOnly -CudaDevice 0
-.\scripts\Start-Comfy.ps1 -CudaDevice 0 -Port 8188
+.\scripts\Start-Comfy.ps1 -Backend cuda -ListDevices
+.\scripts\Start-Comfy.ps1 -Backend cuda -CheckOnly -CudaDevice 0
+~~~
+
+전용 서버를 시작하려면 별도 창에서 다음 명령을 실행한다. 8188을 다른 프로그램이 사용 중이면 `-Port 8189`처럼 빈 포트를 지정한 뒤 앱에서도 맞춘다. LM Studio 포트와 서로 다른 값을 사용한다.
+
+~~~powershell
+.\scripts\Start-Comfy.ps1 -Backend cuda -CudaDevice 0 -Port 8188
 ~~~
 
 - `-CudaDevice`는 PyTorch에서 보이는 장치 번호다. `CUDA_VISIBLE_DEVICES`가 설정된 PC에서는 `nvidia-smi`의 번호와 다를 수 있다. 명시한 번호를 우선하고, 생략하면 `GAMEART_CUDA_DEVICE` 환경 변수 또는 기본값 0을 쓴다. 설치 시에도 `Setup-Comfy.ps1 -CudaDevice 1`처럼 검사 장치를 선택할 수 있다.
-- 새 전용 서버를 시작할 때는 해당 장치에서 PyTorch 연산을 한 뒤 서버의 시작 인자와 주 장치 이름·논리 번호를 대조한다. CUDA는 선택한 장치 하나만 보이도록 기동하므로 서버 쪽에서는 `cuda:0`으로 표시된다. 다른 모델 루트를 쓰려면 `-ModelDir`에 지정하고 앱의 모델 폴더도 맞춘다.
+- 새 전용 서버를 시작할 때는 해당 장치에서 PyTorch 연산을 한 뒤 서버의 시작 인자와 주 장치 이름·논리 번호를 대조한다. CUDA는 선택한 장치 하나만 보이도록 기동하므로 서버 쪽에서는 `cuda:0`으로 표시된다. 다른 모델 루트를 쓰려면 `-ModelDir`에 지정하고 앱의 모델 폴더도 맞춘다. `CARGO_TARGET_DIR`이 저장소 밖에 있거나 여러 `models` 폴더가 있으면 앱에도 서버가 사용할 절대 경로를 직접 지정한다.
 - [간편 실행기](../Start-GameArt.cmd)는 릴리스 설정 파일이 없으면 8188 포트를 확인한다. 저장된 설정이 있으면 **이 앱 전용 ComfyUI 서버**가 켜진 경우에만 해당 포트와 모델 폴더로 시작을 시도한다. 공유 설정에서는 사용자가 기존 서버를 직접 관리한다. 어느 경우에도 이미 실행 중인 서버의 GPU 설정을 바꾸지 않는다. 환경 점검 화면의 전용 설정은 실행 취소 권한에도 영향을 주므로 공유 서버에서는 끈다.
+- 릴리스 설정 `%LOCALAPPDATA%\studio.gameart.klein\settings.json`이 손상됐거나 알 수 없는 설정, 잘못된 포트 또는 장치가 있으면 실행기는 자동 시작을 중단하고 원본을 유지한다. 앱 **환경 점검**에서 서버 사용 방식, 모델 폴더, 포트와 장치를 확인한 뒤 직접 다시 저장한다. 다른 버전에서 만든 설정이라면 먼저 버전과 백업을 확인한다.
 
 명령 프롬프트에서도 서버를 같은 방식으로 시작할 수 있다.
 
 ~~~bat
-.runtime\venv\Scripts\python.exe -B -X utf8 scripts\comfy_runtime.py start --port 8188 --cuda-device 0
+.runtime\venv\Scripts\python.exe -B -X utf8 scripts\comfy_runtime.py start --backend cuda --port 8188 --cuda-device 0
 ~~~
 
-기본 주소는 `http://127.0.0.1:8188`, 모델 루트는 `.runtime/ComfyUI/models`다. 새 창에서 아래 명령으로 버전, GPU와 세 파일이 서버에 등록됐는지 확인한다.
-
-~~~powershell
-$server = 'http://127.0.0.1:8188'
-$stats = Invoke-RestMethod "$server/system_stats"
-$stats.system.comfyui_version
-$stats.devices
-(Invoke-RestMethod "$server/object_info/UNETLoader").UNETLoader.input.required.unet_name[0]
-(Invoke-RestMethod "$server/object_info/CLIPLoader").CLIPLoader.input.required.clip_name[0]
-(Invoke-RestMethod "$server/object_info/VAELoader").VAELoader.input.required.vae_name[0]
-~~~
+기본 주소는 `http://127.0.0.1:8188`, 모델 루트는 `.runtime/ComfyUI/models`다. 앱 **환경 점검**에서 주 장치, 표준 문구 생성, 일반·저메모리 참조 편집의 준비 상태를 각각 확인한다. `-CheckServer`로는 서버 버전만 확인할 수 있다.
 
 서버는 루프백에만 연결한다. `--offline`, `HF_HUB_OFFLINE=1`, `--disable-all-custom-nodes`, `--disable-metadata`를 적용해 ComfyUI 외부 연동, 커스텀 노드와 PNG의 프롬프트 기록을 제한한다. 서버 이력과 `.runtime/ComfyUI/output`의 중간 결과, [참조 이미지 편집](reference-images.md)에 쓴 `.runtime/ComfyUI/input/gameart`의 사본은 남을 수 있다. 이 폴더를 고객에게 전달하지 않는다. 앱 종료 후에도 서버가 유지되며, 직접 실행한 터미널에서 Ctrl+C로 종료한다.
 

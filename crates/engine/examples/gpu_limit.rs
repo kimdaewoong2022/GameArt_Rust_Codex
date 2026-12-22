@@ -1,5 +1,7 @@
 //! Called by scripts/test-gpu-limit.py only. Uses an isolated, allocator-limited
 //! server for the failure and the ordinary local runtime for the approved retry.
+#[path = "support/server_args.rs"]
+mod server_args;
 use anyhow::{Context, Result, ensure};
 use gameart_engine::Engine;
 use serde_json::json;
@@ -11,21 +13,29 @@ use std::{
 use uuid::Uuid;
 
 fn main() -> Result<()> {
-    let mut args = std::env::args_os().skip(1);
-    let root = PathBuf::from(args.next().context("isolated test folder required")?);
-    let port: u16 = args
-        .next()
-        .context("limited port required")?
-        .to_string_lossy()
-        .parse()?;
+    let mut args = std::env::args().skip(1);
+    let normal = server_args::parse(&mut args)?;
     ensure!(
-        port != 8188 && !root.exists(),
-        "별도 시험 경로와 서버가 필요합니다."
+        args.next().as_deref() == Some("--limited-port"),
+        "제한 서버의 --limited-port를 별도로 지정하세요."
+    );
+    let limited_port: u16 = args.next().context("제한 서버 포트 누락")?.parse()?;
+    ensure!(
+        limited_port != 0 && limited_port != normal.comfy_port && limited_port != normal.lm_port,
+        "제한 서버 포트는 정상 서버 및 기획 서버와 달라야 합니다."
+    );
+    let root = PathBuf::from(args.next().context("isolated test folder required")?);
+    ensure!(
+        !root.as_os_str().is_empty() && !root.try_exists()? && args.next().is_none(),
+        "새 시험 경로를 하나 지정하세요."
+    );
+    eprintln!(
+        "할당량 제한 시험은 127.0.0.1:{limited_port}, 축소 재시도는 127.0.0.1:{}에서 실행합니다.",
+        normal.comfy_port
     );
     let engine = Engine::open(&root)?;
-    let normal = engine.settings();
     let mut limited = normal.clone();
-    limited.comfy_port = port;
+    limited.comfy_port = limited_port;
     ensure!(engine.diagnose(limited)?.ready, "제한 서버 진단 실패");
     let db = &engine.studio;
     let pid = db
@@ -53,7 +63,10 @@ fn main() -> Result<()> {
     let failed = db.snapshot(&pid)?;
     let old = &failed.jobs[0];
     ensure!(failed.paused && old.state == "failed" && old.output.is_none());
-    ensure!(engine.diagnose(normal)?.ready, "전용 8188 서버 진단 실패");
+    ensure!(
+        engine.diagnose(normal)?.ready,
+        "축소 재시도용 정상 서버 진단 실패"
+    );
     ensure!(engine.reduced_job(&pid, &old.id, 1024, 1024).is_err());
     let new = engine.reduced_job(&pid, &old.id, 768, 768)?;
     ensure!(new.id != old.id && new.reduced_from.as_ref() == Some(&old.id) && new.seed == old.seed);

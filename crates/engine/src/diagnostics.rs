@@ -108,6 +108,7 @@ pub struct Diagnosis {
 #[derive(Clone, Default)]
 pub(crate) struct Verified {
     pub settings: Settings,
+    pub recovery_required: bool,
     pub weights: [Option<Signature>; 3],
     pub fingerprint: String,
     pub ready: bool,
@@ -124,7 +125,8 @@ impl Verified {
     }
 
     pub fn allowed(&self) -> bool {
-        (self.ready || self.edit_ready || self.low_memory_edit_ready)
+        !self.recovery_required
+            && (self.ready || self.edit_ready || self.low_memory_edit_ready)
             && self
                 .weights
                 .iter()

@@ -10,7 +10,7 @@ pub(super) fn png(
     job: &Job,
     generated: DynamicImage,
 ) -> Result<Option<Vec<u8>>> {
-    if !crate::graph::has_composite(job) {
+    if !crate::graph::has_protected_regions(job) {
         return Ok(None);
     }
     let rid = job.reference_id.as_deref().context("합성 기준본 누락")?;

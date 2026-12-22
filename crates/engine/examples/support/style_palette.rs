@@ -5,9 +5,9 @@ use std::{fmt::Write, path::Path};
 
 // Fixed thresholds for both character sheets and landscapes. Ignore near-white
 // paper so a matching blank margin cannot dominate two foregrounds.
-type Palette = [f64; 512];
+pub(crate) type Palette = [f64; 512];
 
-fn palette(path: &Path) -> Result<Palette> {
+pub(crate) fn palette(path: &Path) -> Result<Palette> {
     let mut bins = [0.; 512];
     let mut count = 0u64;
     for pixel in image::open(path)?.into_rgb8().pixels() {
@@ -22,11 +22,11 @@ fn palette(path: &Path) -> Result<Palette> {
     Ok(bins.map(|n| n / count as f64))
 }
 
-fn overlap(a: &Palette, b: &Palette) -> f64 {
+pub(crate) fn overlap(a: &Palette, b: &Palette) -> f64 {
     a.iter().zip(b).map(|(x, y)| x.min(*y)).sum::<f64>() * 100.
 }
 
-fn scores(samples: &[Palette], anchor: &Palette) -> [f64; 3] {
+pub(crate) fn scores(samples: &[Palette], anchor: &Palette) -> [f64; 3] {
     let (people, places) = samples.split_at(6);
     let cross = people
         .iter()

@@ -59,23 +59,48 @@ RTX 5070 Ti, 로컬 ComfyUI 0.49.0, `flux-2-klein-4b.safetensors`를 사용했�
 
 ### 재현
 
-[로컬 모델과 전용 서버](runtime.md)를 준비한 뒤 저장소 루트에서 실행한다. 시험 이름은 중복되지 않는 영문·숫자·하이픈으로 지정한다. `--create`는 별도 `.local/wardrobe/<이름>`에 검증 전용 정면과 참조를 만든다. `--verify`는 같은 시험 이름으로 파생본을 생성하고 부모, 참조, 잠금값과 미리보기 일치를 확인한다. 상업용 권리 승인을 부여하지 않는다.
+[로컬 모델과 전용 서버](runtime.md)를 준비한 뒤 저장소 루트의 PowerShell에서 실행한다. **세 모드 모두 실제 생성**이며 지정한 로컬 서버에 입력·결과와 이력이 남을 수 있다. 앱의 저장 설정은 사용하지 않는다. 포트와 `models` 폴더 절대 경로를 확인한다. 아래 경로는 전용 서버 기준이다. 시험 이름은 중복되지 않는 영문·숫자·하이픈으로 지정한다. 상업용 권리 승인은 부여하지 않는다.
 
 ~~~powershell
-cargo run --release --locked --offline -p gameart-engine --example wardrobe -- --create review-04
-cargo run --release --locked --offline -p gameart-engine --example wardrobe -- --verify review-04
+$port = Read-Host "ComfyUI 포트 번호"
+$models = "$PWD\.runtime\ComfyUI\models"
 ~~~
 
-한 시점만 다시 보려면 `--verify review-04 guard side`처럼 캐릭터와 시점을 붙인다. 캐릭터는 `mage`, `guard`, `duelist`, `scout`, `all`이고 시점은 `front`, `side`, `back`, `angles`(측면·후면), `faces`다. 고정 좌표는 이 시험 기준본에만 맞춘 값이므로 가중치나 실행 환경이 바뀌면 [시험 예제](../crates/engine/examples/wardrobe.rs)의 좌표를 확인한다.
+현재 엔진만 시험할 때는 `--create`로 `.local/wardrobe/review-04`에 **정면 4장**과 참조를 만든다. 0.3.0과 비교할 때는 아래의 과거 버전 절차부터 실행한다.
 
-이전 엔진과 대조하려면 새 이름으로 기준본을 만든 직후, 위 `--verify` 실행 전에 아래를 수행한다. 이 과정에서 이전 소스는 별도 폴더에 풀리고 동일한 시험 전용 기준본만 공유한다.
+~~~powershell
+cargo run --release --locked --offline -p gameart-engine --example wardrobe -- --create --server $port --models $models review-04
+~~~
+
+`--verify`는 같은 시험 이름으로 **파생본 24장**을 만들고 부모, 참조, 잠금값과 미리보기 일치를 확인한다.
+
+~~~powershell
+cargo run --release --locked --offline -p gameart-engine --example wardrobe -- --verify --server $port --models $models review-04
+~~~
+
+한 시점만 다시 보려면 시험 이름 뒤에 `guard side`처럼 캐릭터와 시점을 붙인다. 캐릭터는 `mage`, `guard`, `duelist`, `scout`, `all`이고 시점은 `front`, `side`, `back`, `angles`(측면·후면), `faces`다. 고정 좌표는 이 시험 기준본에만 맞춘 값이므로 가중치나 실행 환경이 바뀌면 [시험 예제](../crates/engine/examples/wardrobe.rs)의 좌표를 확인한다.
+
+### 과거 버전과 비교
+
+0.3.0은 현재 버전으로 만든 프로젝트 DB를 읽을 수 없다. 같은 PowerShell에서 **이전 엔진으로 정면 4장**을 만들고, **이전 엔진으로 파생본 24장**을 생성한 후에 현재 엔진으로 연다. 아래 세 단계는 동일한 시험 이름 `review-old`를 사용한다.
 
 ~~~powershell
 $qa = Join-Path '.local' ([guid]::NewGuid().ToString())
 New-Item -ItemType Directory -Path $qa
 git archive --format=zip --output="$qa/old.zip" ccad9b6
 Expand-Archive -LiteralPath "$qa/old.zip" -DestinationPath "$qa/old"
-Copy-Item -Recurse crates/engine/examples/support "$qa/old/crates/engine/examples/"
+New-Item -ItemType Directory -Path "$qa/old/crates/engine/examples/support"
+Copy-Item -LiteralPath crates/engine/examples/support/mod.rs, crates/engine/examples/support/server_args.rs -Destination "$qa/old/crates/engine/examples/support/"
 Copy-Item crates/engine/examples/wardrobe.rs "$qa/old/crates/engine/examples/"
-cargo run --locked --offline --release --manifest-path "$qa/old/Cargo.toml" -p gameart-engine --example wardrobe -- --legacy review-04
+cargo run --locked --offline --release --manifest-path "$qa/old/Cargo.toml" -p gameart-engine --example wardrobe -- --create --server $port --models $models review-old
+~~~
+
+~~~powershell
+cargo run --locked --offline --release --manifest-path "$qa/old/Cargo.toml" -p gameart-engine --example wardrobe -- --legacy --server $port --models $models review-old
+~~~
+
+마지막으로 현재 엔진에서 같은 기준본으로 **파생본 24장**을 생성한다. 이때 DB가 변환되므로 이후에는 이 시험 프로젝트를 이전 엔진에서 다시 열지 않는다.
+
+~~~powershell
+cargo run --locked --offline --release -p gameart-engine --example wardrobe -- --verify --server $port --models $models review-old
 ~~~

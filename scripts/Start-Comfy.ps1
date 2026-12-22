@@ -1,8 +1,13 @@
+#Requires -Version 7.0
 # Run in a dedicated terminal. Ctrl+C stops this instance only.
 [CmdletBinding(DefaultParameterSetName='Start')]
 param(
+    [Parameter(ParameterSetName='Start')]
+    [Parameter(ParameterSetName='Check')]
+    [Parameter(ParameterSetName='List')]
     [ValidateSet('cuda', 'cpu', 'xpu')] [string] $Backend = 'cuda',
     [Parameter(ParameterSetName='Start')]
+    [Parameter(ParameterSetName='Server')]
     [ValidateRange(1, 65535)] [int] $Port = 8188,
     [Parameter(ParameterSetName='Start')]
     [string] $ModelDir,
@@ -12,9 +17,30 @@ param(
     [Parameter(ParameterSetName='Check')]
     [ValidateRange(0, 65535)] [int] $CudaDevice,
     [Parameter(Mandatory, ParameterSetName='List')] [switch] $ListDevices,
+    [Parameter(Mandatory, ParameterSetName='Server')] [switch] $CheckServer,
     [Parameter(Mandatory, ParameterSetName='Check')] [switch] $CheckOnly
 )
 $ErrorActionPreference = 'Stop'
+foreach ($action in 'CheckServer','CheckOnly','ListDevices') {
+    if ($PSBoundParameters.ContainsKey($action) -and !$PSBoundParameters[$action]) {
+        throw "Invalid switch -$action"
+    }
+}
+if ($CheckServer) {
+    # Shared-server check needs no local runtime, model files or device probes.
+    try {
+        $stats = Invoke-RestMethod -Uri "http://127.0.0.1:$Port/system_stats" -Method Get `
+            -NoProxy -MaximumRedirection 0 -TimeoutSec 5
+    } catch {
+        throw "SERVER_OFFLINE · 127.0.0.1의 $Port 포트에서 ComfyUI 응답을 확인할 수 없습니다."
+    }
+    $version = $stats.system.comfyui_version
+    if ($version -isnot [string] -or $version -cne '0.49.0') {
+        throw "VERSION_MISMATCH · $Port 포트에 ComfyUI 0.49.0이 필요합니다. 다른 포트나 별도 설치를 사용하세요."
+    }
+    Write-Host "ComfyUI 0.49.0 · 127.0.0.1:$Port 버전 확인 완료. 장치, 모델과 노드는 앱에서 별도로 확인하세요."
+    return
+}
 $runtime = Join-Path (Split-Path -Parent $PSScriptRoot) '.runtime'
 if (!$PSBoundParameters.ContainsKey('Backend') -and $env:GAMEART_BACKEND) {
     $Backend = $env:GAMEART_BACKEND

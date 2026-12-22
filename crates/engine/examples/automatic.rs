@@ -3,6 +3,8 @@
 
 #[path = "support/review.rs"]
 pub mod review;
+#[path = "support/server_args.rs"]
+mod server_args;
 
 use anyhow::{Context, Result, ensure};
 use base64::{Engine as _, engine::general_purpose::STANDARD};
@@ -25,10 +27,9 @@ fn initial_seed() -> Result<u64> {
 
 fn main() -> Result<()> {
     let seed = initial_seed()?;
-    let paths = std::env::args_os()
-        .skip(1)
-        .map(PathBuf::from)
-        .collect::<Vec<_>>();
+    let mut args = std::env::args().skip(1);
+    let target = server_args::parse(&mut args)?;
+    let paths = args.map(PathBuf::from).collect::<Vec<_>>();
     ensure!(!paths.is_empty(), "provide authorized front PNGs");
     let root = std::env::current_dir()?
         .join(".local/automatic")
@@ -36,7 +37,7 @@ fn main() -> Result<()> {
     fs::create_dir_all(&root)?;
     println!("{}", root.display());
     let engine = Engine::open(&root)?;
-    let status = engine.diagnose(engine.settings())?;
+    let status = engine.diagnose(target)?;
     ensure!(status.edit_ready && status.ready);
     let db = &engine.studio;
     let total = paths.len();

@@ -1,10 +1,14 @@
 //! Opt-in review of six subjects with two seeds each, all in one new project.
 #[path = "support/style_compare.rs"]
 mod compare;
+#[path = "support/style_pair.rs"]
+mod pair;
+#[path = "support/server_args.rs"]
+mod server_args;
 mod support;
 
 use anyhow::{Context, Result, ensure};
-use gameart_engine::{Engine, Settings, graph_hash};
+use gameart_engine::{Engine, graph_hash};
 use gameart_studio::Job;
 use image::{GenericImageView, Rgb, RgbImage, imageops};
 use serde_json::json;
@@ -46,14 +50,17 @@ fn main() -> Result<()> {
     let action = args.next();
     let previous = match action.as_deref() {
         Some("--generate") => None,
-        Some("--compare" | "--report") => Some(Uuid::parse_str(
-            &args.next().context("P0 실행 UUID가 필요합니다.")?,
-        )?),
+        Some("--compare" | "--report" | "--pair-sources" | "--pair" | "--pair-report") => Some(
+            Uuid::parse_str(&args.next().context("P0 실행 UUID가 필요합니다.")?)?,
+        ),
         _ => anyhow::bail!(
-            "--generate [포트], --compare <P0 실행 UUID> [포트], --report <실행 UUID>"
+            "--generate 또는 --compare/--pair-sources/--pair <실행 UUID> 뒤에 --server <포트> --models <절대 경로>를 지정하세요. 보고서만 열려면 --report/--pair-report <실행 UUID>를 사용하세요."
         ),
     };
-    let port = args.next().map(|s| s.parse()).transpose()?.unwrap_or(8188);
+    let target = match action.as_deref() {
+        Some("--report" | "--pair-report") => None,
+        _ => Some(server_args::parse(&mut args)?),
+    };
     ensure!(args.next().is_none(), "예상하지 못한 인수");
     let root = std::env::current_dir()?
         .join(".local/style-check")
@@ -69,21 +76,27 @@ fn main() -> Result<()> {
     if action.as_deref() == Some("--report") {
         return compare::run(&engine, &root, false);
     }
-    let report = engine.diagnose(Settings {
-        comfy_port: port,
-        ..Settings::default()
-    })?;
+    if action.as_deref() == Some("--pair-report") {
+        return pair::run(&engine, &root, "report");
+    }
+    let report = engine.diagnose(target.context("실제 생성 서버 설정이 필요합니다.")?)?;
     for c in &report.checks {
         if c.status == "error" {
             eprintln!("{} · {}", c.name, c.detail);
         }
     }
     ensure!(report.ready, "실제 문구 생성 환경을 확인하세요.");
+    if action.as_deref() == Some("--pair-sources") {
+        return pair::run(&engine, &root, "sources");
+    }
     if previous.is_some() {
         ensure!(
             report.edit_ready,
             "화풍 이미지 참조를 위해 편집 환경을 확인하세요."
         );
+        if action.as_deref() == Some("--pair") {
+            return pair::run(&engine, &root, "generate");
+        }
         return compare::run(&engine, &root, true);
     }
     let project = engine.studio.create_project(serde_json::from_value(json!({

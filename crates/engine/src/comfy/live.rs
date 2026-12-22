@@ -268,7 +268,6 @@ impl Local {
             "올바르지 않은 서버 작업 ID"
         );
         let job = run.job;
-        let deadline = Instant::now() + Duration::from_secs(600);
         let mut poll = Instant::now();
         let mut running = false;
         let mut missing = 0;
@@ -346,18 +345,14 @@ impl Local {
             if cancelling {
                 self.scoped_cancel(run, id, &q, &mut sent)?;
             }
-            if entries(&q).any(|e| owns(e, job, id)) {
-                missing = 0;
-            } else {
-                missing += 1;
-                // A pending delete may race the transition to running or completion.
-                if sent.deleted && missing >= 2 {
-                    run.cancelled(false)?;
-                    return Ok(None);
-                }
+            // A pending delete may race the transition to running or completion.
+            missing = missing_polls(missing, entries(&q).any(|e| owns(e, job, id)));
+            if sent.deleted && missing >= 2 {
+                run.cancelled(false)?;
+                return Ok(None);
             }
             ensure!(
-                missing < 3 && Instant::now() < deadline,
+                missing < 3,
                 "SUBMIT_UNKNOWN · 실행 기록을 확인할 수 없습니다. 이력을 확인하세요."
             );
             poll = Instant::now()
@@ -368,6 +363,12 @@ impl Local {
                 };
         }
     }
+}
+
+// A valid running or queued job is evidence of submission even after hours
+// on a shared/CPU server. Only consecutive misses consume the recovery budget.
+fn missing_polls(previous: u8, owned: bool) -> u8 {
+    if owned { 0 } else { previous.saturating_add(1) }
 }
 
 pub(crate) fn oom_hint(phase: &str) -> &'static str {
@@ -485,6 +486,18 @@ fn execution_error(status: &Value) -> anyhow::Error {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn long_owned_work_resets_misses_and_only_loss_requires_reconciliation() {
+        let mut missed = 0;
+        for _ in 0..1800 {
+            missed = missing_polls(missed, true);
+            assert_eq!(missed, 0);
+        }
+        missed = missing_polls(missing_polls(missed, false), false);
+        assert_eq!(missed, 2);
+        assert_eq!(missing_polls(missed, true), 0);
+        assert_eq!(missing_polls(missed, false), 3);
+    }
     #[test]
     fn reports_the_failing_node_without_exposing_or_classifying_prompts() {
         for (node, code) in [

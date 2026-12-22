@@ -14,17 +14,21 @@ jobs:
     timeout-minutes: 45
     env:
       GAMEART_GPU_SMOKE: '0'
+      GAMEART_IDEAS_SMOKE: '0'
       RUSTUP_TOOLCHAIN: '1.100.1'
     steps:
       - uses: actions/checkout@v6
         with:
           persist-credentials: false
+          fetch-depth: 0
       - uses: actions/setup-node@v6
         with:
           node-version-file: .node-version
           package-manager-cache: false
-      - name: Check source files
-        run: node scripts/check-source.mjs
+      - name: Check source files, release commit and full history
+        run: node scripts/check-source.mjs --revision HEAD --history
+      - name: Test source checks in temporary offline repositories
+        run: node --test scripts/check-source.test.mjs
       - name: Verify manual registration with tiny local fixtures
         run: ./scripts/Test-ModelSetup.ps1
       - name: Test dedicated launcher with simulated devices

@@ -353,6 +353,33 @@ window.addEventListener("DOMContentLoaded", async () => {
       await wait("style and subject", () => styled("Use Image 2 only") && query('[alt="선택한 참조 이미지"]')?.naturalWidth > 0);
       await click("배경");
       await wait("style only", () => styled("art style of Image 1") && !query('[alt="선택한 참조 이미지"]'));
+      await click("프로젝트 설정");
+      const second = await wait("second style input", () => query("#secondary-style-reference"));
+      ctx.fillStyle = "#28664e";
+      ctx.fillRect(0, 120, 512, 200);
+      const secondFile = new DataTransfer();
+      secondFile.items.add(new File([await new Promise(resolve => canvas.toBlob(resolve, "image/png"))],
+        "배경 화풍 시험.png", {type: "image/png"}));
+      second.files = secondFile.files;
+      second.dispatchEvent(new Event("change", { bubbles: true }));
+      (await wait("second rights", () => query('[role=dialog] input[type=checkbox]:enabled'))).click();
+      await click("등록하고 사용");
+      await wait("second style preview", () => query('.project-form img[alt="배경 화풍 이미지"]')?.naturalWidth > 0);
+      await wait("new pair samples by default", () => query("#use-style-swatches")?.checked);
+      query("#palette-correction").click();
+      await wait("palette on", () => query("#palette-strength")?.value === "60");
+      await click("스타일 v4 저장");
+      const paired = start => {
+        const text = query(".combo details p")?.textContent || "";
+        return text.includes(`Images ${start} and ${start+1}`) && text.endsWith(style)
+          && query(".style-swatch-status")
+          && query(".palette-status")?.textContent.includes("60%")
+          && query('.style-reference img[alt="캐릭터 화풍 이미지"]')?.naturalWidth > 0
+          && query('.style-reference img[alt="배경 화풍 이미지"]')?.naturalWidth > 0;
+      };
+      await wait("two style sources on background", () => paired(1));
+      await click("캐릭터");
+      await wait("two style sources and a subject", () => paired(2));
     }
     await click("백업·복원");
     await click("현재 프로젝트 백업");

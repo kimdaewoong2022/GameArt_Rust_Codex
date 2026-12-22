@@ -79,19 +79,26 @@
 
 ## 같은 조건으로 시험하기
 
+각 명령은 실제 서버에 기준본을 업로드하고 여러 장을 생성한다. 서버에 입력·결과와 이력이 남을 수 있다. 앱의 연결 설정을 가져오지 않으므로 포트와 모델 폴더를 확인하고 필요한 시험만 선택한다.
+
 [로컬 서버](runtime.md)를 준비하고 사용 권한이 있는 두 기준본의 경로와 얼굴 좌표를 넣는다. 아래 예시는 각 PNG의 왼쪽 위를 기준으로 x, y, 한 변 길이를 픽셀 단위로 지정한다. 자신의 그림에 맞게 바꾼다.
 
 의상 변경에서 포즈와 표정까지 이어지는 시험은 다음 명령으로 실행한다. 시험용 프로젝트 안에서 의상과 포즈, 조합 결과의 채택 절차까지 수행한다. `.local/identity-chain/<실행 ID>/results.json`에 각 작업의 직접 입력과 최초 얼굴, 생성 이력, 영역별 픽셀 검사 결과를 기록한다.
 
 ~~~powershell
-cargo run --locked --release -p gameart-engine --example identity_chain -- duelist.png 312 32 224 scout.png 304 40 224
+cargo run --locked --release -p gameart-engine --example identity_chain -- --server 8188 --models "$PWD\.runtime\ComfyUI\models" duelist.png 312 32 224 scout.png 304 40 224
 ~~~
 
 최초 기준본에서 직접 편집한 표준·저메모리 시험은 다음 명령으로 실행한다.
 
 ~~~powershell
-cargo run --locked --release -p gameart-engine --example identity -- --baseline duelist.png 312 32 224 scout.png 304 40 224
-cargo run --locked --release -p gameart-engine --example identity -- --low --region --seed=1120409353 duelist.png 312 32 224 scout.png 304 40 224
+cargo run --locked --release -p gameart-engine --example identity -- --server 8188 --models "$PWD\.runtime\ComfyUI\models" --baseline duelist.png 312 32 224 scout.png 304 40 224
+~~~
+
+저메모리 편집과 얼굴 보호 영역을 함께 시험한다.
+
+~~~powershell
+cargo run --locked --release -p gameart-engine --example identity -- --server 8188 --models "$PWD\.runtime\ComfyUI\models" --low --region --seed=1120409353 duelist.png 312 32 224 scout.png 304 40 224
 ~~~
 
 실행별로 `.local/identity/<실행 ID>/`에 별도 프로젝트를 만들고 `results.json`에 기준본, 실제 요청, 출력 해시, 얼굴 비교 좌표와 결과를 기록한다. `protected`는 얼굴 중심부의 픽셀 일치 여부다. 포즈 변경에서는 새로 그리므로 이 값이 거짓이어도 정상이다. 서버에도 입력과 출력, 실행 이력이 남을 수 있다.

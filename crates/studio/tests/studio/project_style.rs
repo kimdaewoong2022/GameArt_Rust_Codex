@@ -2,6 +2,8 @@ use super::*;
 
 #[path = "project_style/image.rs"]
 mod image;
+#[path = "project_style/pair.rs"]
+mod pair;
 
 const BLOCK: &str = "Art style: Opaque gouache. Color palette: navy, cream. Line weight: fine. Lighting: soft. Level of detail: simple. Avoid: text, logos";
 
@@ -9,6 +11,9 @@ fn art() -> ProjectInput {
     ProjectInput {
         style: Style {
             style_reference_id: None,
+            secondary_style_reference_id: None,
+            palette_strength: 0,
+            use_style_swatches: false,
             technique: " Opaque gouache. ".into(),
             palette: "navy, cream".into(),
             line: "fine.".into(),

@@ -3,6 +3,7 @@ import io
 import json
 import os
 from pathlib import Path
+import runpy
 import socket
 import tempfile
 import unittest
@@ -12,11 +13,24 @@ import comfy_runtime as runtime
 
 
 class RuntimeTests(unittest.TestCase):
+    def test_gpu_limit_requires_an_explicit_destination_before_loading_torch(self):
+        parse = runpy.run_path(str(Path(__file__).with_name("test-gpu-limit.py")))["destination"]
+        with tempfile.TemporaryDirectory() as tmp, patch("sys.stderr", new_callable=io.StringIO):
+            for args in ([], ["--server", "8188"], ["--models", tmp],
+                         ["--server", "1234", "--models", tmp],
+                         ["--server", "0", "--models", tmp]):
+                with self.assertRaises(SystemExit):
+                    parse(args)
+            with self.assertRaises(ValueError):
+                parse(["--server", "8188", "--models", "relative"])
+            target = parse(["--server", "8189", "--models", tmp])
+            self.assertEqual((target.server, target.models), (8189, Path(tmp)))
+
     def test_auto_uses_release_settings(self):
         with tempfile.TemporaryDirectory() as tmp:
             path = Path(tmp) / "settings.json"
             self.assertEqual(runtime.auto_settings(path), (8188, runtime.COMFY / "models", "cuda", False))
-            path.write_text('{"dedicatedComfy":false}', encoding="utf-8")
+            path.write_text('{"comfyPort":8188,"lmPort":1234,"modelDir":""}', encoding="utf-8")
             self.assertIsNone(runtime.auto_settings(path))
             settings = dict(dedicatedComfy=True, comfyPort=8189, lmPort=1234,
                             modelDir=str(Path(tmp) / "모델 폴더"))
@@ -51,15 +65,80 @@ class RuntimeTests(unittest.TestCase):
             start.assert_called_once_with(8188, runtime.COMFY / "models", 0, True, "cpu", False)
             start.reset_mock()
             path.parent.mkdir()
-            config = dict(dedicatedComfy=True, comfyPort=8515, serverBackend="xpu", lowMemory=True)
+            config = dict(dedicatedComfy=True, comfyPort=8515, serverBackend="xpu", lowMemory=True,
+                          lmPort=1234, modelDir="")
             path.write_text(json.dumps(config), encoding="utf-8")
             runtime.main()
             start.assert_called_once_with(8515, runtime.COMFY / "models", 0, True, "xpu", True)
             # An environment override does not allow automatic startup in shared mode.
             start.reset_mock()
-            path.write_text('{"dedicatedComfy": false}', encoding="utf-8")
+            path.write_text(json.dumps({**config, "dedicatedComfy": False}), encoding="utf-8")
             runtime.main()
             start.assert_not_called()
+
+    @patch("comfy_runtime.start")
+    def test_malformed_settings_block_start_and_remain_intact(self, start):
+        with (tempfile.TemporaryDirectory() as tmp, patch.dict(os.environ, LOCALAPPDATA=tmp,
+              GAMEART_BACKEND="cpu"), patch("sys.argv", ["comfy_runtime.py", "auto"])):
+            path = Path(tmp) / "studio.gameart.klein" / "settings.json"
+            path.parent.mkdir()
+            saved = dict(dedicatedComfy=True, comfyPort=8188, lmPort=1234, modelDir="")
+            raw = json.dumps(saved).encode()
+            broken = [b'\xff', b'{', b'null', b'[]', b'\xef\xbb\xbf' + raw,
+                      raw[:-1] + b',"comfyPort":8190}']
+            for field in ("modelDir", "comfyPort", "lmPort"):
+                broken.append(json.dumps({k: v for k, v in saved.items() if k != field}).encode())
+            for key, value in [("future", 1), ("serverBackend", "bad"), ("modelDir", None),
+                               ("modelDir", "relative"), ("modelDir", str(Path(tmp) / ".." / "models")),
+                               ("dedicatedComfy", 1), ("lowMemory", 0), ("lmPort", 8188),
+                               ("lmPort", True), ("lmPort", 0), ("lmPort", 65536)]:
+                broken.append(json.dumps({**saved, key: value}).encode())
+            for data in broken:
+                with self.subTest(data=data):
+                    path.write_bytes(data)
+                    with self.assertRaises(ValueError):
+                        runtime.main()
+                    start.assert_not_called()
+                    self.assertEqual(path.read_bytes(), data)
+
+    def test_settings_size_and_unicode_match_engine_limits(self):
+        saved = dict(dedicatedComfy=True, comfyPort=8188, lmPort=1234, modelDir="")
+        raw = json.dumps(saved).encode().ljust(runtime.MAX_SETTINGS_BYTES, b" ")
+        invalid = json.dumps({**saved, "modelDir": "\ud800"}).encode()
+        file = Mock()
+        with patch("comfy_runtime.check_local_path"):
+            file.open.side_effect = [io.BytesIO(raw), io.BytesIO(raw + b" "), io.BytesIO(invalid)]
+            self.assertEqual(runtime.auto_settings(file)[0], 8188)
+            with self.assertRaises(ValueError):
+                runtime.auto_settings(file)
+            with self.assertRaises(ValueError):
+                runtime.auto_settings(file)
+
+    @unittest.skipUnless(os.name == "nt", "Windows drive types")
+    def test_network_drive_is_rejected_before_inspecting_files(self):
+        path = Path("Z:/models")
+        with patch("comfy_runtime._drive_type", return_value=4), patch.object(Path, "lstat") as inspect:
+            with self.assertRaisesRegex(ValueError, "네트워크"):
+                runtime.check_local_path(path)
+            inspect.assert_not_called()
+
+    def test_probe_requires_cpython_312_x64_venv(self):
+        with (patch("comfy_runtime.sys") as system,
+              patch("comfy_runtime.sysconfig.get_platform") as platform):
+            system.implementation.name = "cpython"
+            system.version_info = (3, 12, 16)
+            system.prefix, system.base_prefix = "venv", "base"
+            platform.return_value = "win-amd64"
+            runtime.check_interpreter()
+            for host in ["win32", "win-arm64"]:
+                platform.return_value = host
+                with self.assertRaisesRegex(RuntimeError, "PYTHON_VENV"):
+                    runtime.check_interpreter()
+            platform.return_value = "win-amd64"
+            for key, value in [("version_info", (3, 13)), ("prefix", "base"),
+                               ("implementation", Mock())]:
+                with patch.object(system, key, value), self.assertRaisesRegex(RuntimeError, "PYTHON_VENV"):
+                    runtime.check_interpreter()
 
     def test_cuda_probe_checks_operation_on_selected_gpu(self):
         torch = Mock(__version__="test")

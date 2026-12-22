@@ -37,6 +37,25 @@ pub(crate) struct Signature {
     modified: SystemTime,
 }
 
+#[cfg(windows)]
+fn is_local_drive(path: &Path, drive_type: impl FnOnce(&[u16]) -> u32) -> bool {
+    use std::path::{Component, Prefix};
+    use windows_sys::Win32::System::WindowsProgramming::{
+        DRIVE_CDROM, DRIVE_FIXED, DRIVE_RAMDISK, DRIVE_REMOVABLE,
+    };
+    let Some(Component::Prefix(prefix)) = path.components().next() else {
+        return false;
+    };
+    let (Prefix::Disk(letter) | Prefix::VerbatimDisk(letter)) = prefix.kind() else {
+        return false;
+    };
+    let drive = [letter as u16, b':' as u16, b'\\' as u16, 0];
+    matches!(
+        drive_type(&drive),
+        DRIVE_FIXED | DRIVE_REMOVABLE | DRIVE_CDROM | DRIVE_RAMDISK
+    )
+}
+
 pub(crate) fn local_path(path: &Path) -> Result<()> {
     ensure!(
         path.is_absolute()
@@ -47,8 +66,11 @@ pub(crate) fn local_path(path: &Path) -> Result<()> {
     );
     #[cfg(windows)]
     ensure!(
-        matches!(path.components().next(),Some(std::path::Component::Prefix(p)) if matches!(p.kind(), std::path::Prefix::Disk(_) | std::path::Prefix::VerbatimDisk(_))),
-        "네트워크 경로를 사용할 수 없습니다."
+        is_local_drive(path, |drive| {
+            // SAFETY: is_local_drive passes a live, NUL-terminated UTF-16 drive root.
+            unsafe { windows_sys::Win32::Storage::FileSystem::GetDriveTypeW(drive.as_ptr()) }
+        }),
+        "로컬 드라이브를 확인하세요. 네트워크 드라이브는 사용할 수 없습니다."
     );
     for parent in path.ancestors().collect::<Vec<_>>().into_iter().rev() {
         let meta = match fs::symlink_metadata(parent) {
@@ -166,13 +188,16 @@ fn roots() -> Vec<PathBuf> {
         })
         .collect()
 }
-pub(crate) fn default_dir() -> PathBuf {
-    let roots = roots();
+fn find_models(roots: &[PathBuf]) -> Option<PathBuf> {
     let presets = [".runtime/ComfyUI/models", "ComfyUI/models", "models"];
-    roots
+    presets
         .iter()
-        .flat_map(|r| presets.map(|s| r.join(s)))
+        .flat_map(|s| roots.iter().map(move |r| r.join(s)))
         .find(|p| local_path(p).is_ok() && p.is_dir())
+}
+
+pub(crate) fn default_dir() -> PathBuf {
+    find_models(&roots())
         .unwrap_or_else(|| dirs::home_dir().unwrap_or_default().join("ComfyUI/models"))
 }
 
@@ -211,6 +236,32 @@ impl Weight {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[cfg(windows)]
+    #[test]
+    fn rejects_mapped_or_unavailable_drives_before_filesystem_access() {
+        use windows_sys::Win32::System::WindowsProgramming::*;
+        for kind in [DRIVE_UNKNOWN, DRIVE_NO_ROOT_DIR, DRIVE_REMOTE] {
+            assert!(!is_local_drive(Path::new(r"Z:\models"), |_| kind));
+        }
+        assert!(is_local_drive(Path::new(r"\\?\C:\models"), |root| {
+            assert_eq!(root, [67, 58, 92, 0]);
+            DRIVE_FIXED
+        }));
+        assert!(!is_local_drive(
+            Path::new(r"\\server\share\models"),
+            |_| panic!()
+        ));
+    }
+
+    #[test]
+    fn dedicated_models_take_priority_over_a_generic_build_folder() {
+        let tmp = tempfile::tempdir().unwrap();
+        let build = tmp.path().join("target");
+        let runtime = tmp.path().join(".runtime/ComfyUI/models");
+        fs::create_dir_all(build.join("models")).unwrap();
+        fs::create_dir_all(&runtime).unwrap();
+        assert_eq!(find_models(&[build, tmp.path().to_owned()]), Some(runtime));
+    }
     #[test]
     fn manual_manifest_matches_workflows_and_downloads() {
         let required = [

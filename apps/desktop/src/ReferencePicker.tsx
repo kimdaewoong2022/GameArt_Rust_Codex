@@ -1,7 +1,9 @@
 import * as Dialog from "@radix-ui/react-dialog";
 import { Check, ImagePlus, LoaderCircle, X } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
-import { api, type Reference } from "./api";
+import { api, type Reference, type StyleImages } from "./api";
+import { primaryLabel } from "./plan";
+import { useImage } from "./useImage";
 import "./reference.css";
 
 const formats = ["image/png", "image/jpeg", "image/webp"];
@@ -70,10 +72,11 @@ function ImportDialog({ projectId, file, cancel, apply }: {
   </Dialog.Root>;
 }
 
-export function useReferences(projectId: string) {
+export function useReferences(projectId?: string) {
   const [items, setItems] = useState<Reference[]>([]);
   const [error, setError] = useState("");
   useEffect(() => {
+    if (!projectId) return;
     let active = true;
     api.references(projectId).then(list => {
       if (!active) return;
@@ -88,48 +91,78 @@ export function useReferences(projectId: string) {
   return { items, setItems, error };
 }
 
-type PreviewImage = { src: string; error: string };
+type Library = ReturnType<typeof useReferences>;
+type PreviewImage = ReturnType<typeof useImage>;
 
-export function StyleReference({ image, reference, id, version }: {
-  image: PreviewImage; reference?: Reference; id: string; version: number;
-}) {
-  return <div className="style-reference flex">
-    {image.src && <img src={image.src} alt="기준 화풍 이미지" />}
-    <div>
-      <strong>기준 화풍 이미지 · v{version}</strong>
-      {image.error ? <p className="danger" role="alert">{image.error}</p>
-        : !image.src ? <p role="status">기준 화풍 이미지 확인 중…</p>
-        : <p title={reference?.name}>{reference?.name ?? id.slice(0, 8)}</p>}
-    </div>
+export function useStyleImages(projectId: string, style?: StyleImages) {
+  const { styleReferenceId: first, secondaryStyleReferenceId: second } = style ?? {};
+  const primary = useImage(projectId, first, "reference");
+  const secondary = useImage(projectId, second, "reference");
+  const ready = (!first || !!primary.src) && (!second || (!!first && !!secondary.src));
+  return { primary, secondary, ready };
+}
+type Previews = ReturnType<typeof useStyleImages>;
+interface Applied {
+  version: number;
+  style: StyleImages;
+  images: Previews;
+}
+
+export function StyleReferences({ items, version, style, images }: Applied & { items: Reference[] }) {
+  const preview = (label: string, id: string, image: PreviewImage) => {
+    const name = items.find(r => r.id === id)?.name;
+    return <div className="style-reference flex">
+      {image.src && <img src={image.src} alt={label} />}
+      <div>
+        <strong>{label} · v{version}</strong>
+        {image.error ? <p className="danger" role="alert">{image.error}</p>
+          : !image.src ? <p role="status">{label} 확인 중…</p>
+          : <p title={name}>{name ?? id.slice(0, 8)}</p>}
+      </div>
+    </div>;
+  };
+  return <div className="style-examples">
+    {style.styleReferenceId && preview(primaryLabel(style), style.styleReferenceId, images.primary)}
+    {style.secondaryStyleReferenceId && preview("배경 화풍 이미지", style.secondaryStyleReferenceId, images.secondary)}
+    {(style.useStyleSwatches || !!style.paletteStrength) && <div className="style-options flex">
+      {style.useStyleSwatches && <span className="style-swatch-status">그림의 일부만 참조</span>}
+      {!!style.paletteStrength && <span className="palette-status">팔레트 보정 {style.paletteStrength}%</span>}
+    </div>}
   </div>;
 }
 
-export function ReferencePicker({ projectId, selected, image, onSelect, file, pick, loaded, pinned, forStyle, applied }: {
+export function ReferencePicker({ projectId, library, selected, image, onSelect, file, pick, loaded, pinned, forStyle, otherId, applied }: {
   projectId: string;
+  library: Library;
   selected?: string | null;
   image: PreviewImage;
   loaded?: (image: HTMLImageElement) => void;
   pinned?: boolean;
-  forStyle?: boolean;
-  applied?: { id: string; image: PreviewImage; version: number };
+  forStyle?: "primary" | "secondary";
+  otherId?: string;
+  applied?: Applied;
   onSelect: (reference?: Reference) => void;
   file?: File;
   pick: (file?: File) => void;
 }) {
   const input = useRef<HTMLInputElement>(null);
-  const { items, setItems, error } = useReferences(projectId);
-  const inputId = forStyle ? "style-reference" : "reference";
-  const label = forStyle ? "기준 화풍 이미지" : applied ? "편집 대상 참조 이미지" : "참조 이미지";
-  const clear = forStyle ? "기준 화풍 이미지 해제" : "참조 해제";
+  const { items, setItems, error } = library;
+  const other = otherId && items.find(r => r.id === otherId);
+  const secondary = forStyle === "secondary";
+  const inputId = secondary ? "secondary-style-reference" : forStyle ? "style-reference" : "reference";
+  const label = secondary ? "배경 화풍 이미지" : forStyle ? "기준 화풍 이미지" : applied ? "편집 대상 참조 이미지" : "참조 이미지";
+  const role = forStyle === "primary" && otherId ? "캐릭터 화풍 이미지" : label;
+  const clear = forStyle ? role + " 해제" : "참조 해제";
+  const upload = secondary ? "배경 파일" : forStyle ? "화풍 파일" : "";
   return <section className="reference-picker">
     {applied && <>
-      <StyleReference {...applied} reference={items.find(r => r.id === applied.id)} />
+      <StyleReferences {...applied} items={items} />
       <p>캐릭터와 배경의 화풍에 함께 적용합니다. 아래에는 직접 편집할 인물이나 장소가 있을 때만 이미지를 선택하세요.</p>
     </>}
     <div className="row">
-      <label htmlFor={inputId}>{label} <small>선택 사항</small></label>
+      <label htmlFor={inputId}>{role} <small>선택 사항</small></label>
       <button type="button" className="text-link" disabled={pinned} onClick={() => input.current?.click()}>
-        <ImagePlus />{forStyle ? selected ? "화풍 파일 변경" : "화풍 파일 선택" : selected ? "다른 파일 선택" : "파일 선택"}
+        <ImagePlus />{upload ? upload + (selected ? " 변경" : " 선택") : selected ? "다른 파일 선택" : "파일 선택"}
       </button>
       <input hidden id={inputId} ref={input} type="file" disabled={pinned} accept={accepted} onChange={event => {
         const chosen = event.target.files?.[0];
@@ -138,21 +171,22 @@ export function ReferencePicker({ projectId, selected, image, onSelect, file, pi
       }} />
     </div>
     {items.length || selected ? <div className="flex reference-selection">
-      {image.src && <img alt={forStyle ? "기준 화풍 이미지" : "선택한 참조 이미지"} src={image.src} onLoad={e => loaded?.(e.currentTarget)} />}
-      <select className="stretch" aria-label={forStyle ? "기준 화풍 이미지" : "프로젝트 참조 이미지"} value={selected ?? ""} disabled={pinned}
+      {image.src && <img alt={forStyle ? role : "선택한 참조 이미지"} src={image.src} onLoad={e => loaded?.(e.currentTarget)} />}
+      <select className="stretch" aria-label={forStyle ? label : "프로젝트 참조 이미지"} value={selected ?? ""} disabled={pinned}
         onChange={e => onSelect(items.find(r => r.id === e.target.value))}>
-        <option value="">{forStyle ? "화풍 이미지 사용 안 함" : applied ? "편집 대상 없음" : "참조 없이 시작"}</option>
+        <option value="">{secondary ? "배경 그림 추가 안 함" : forStyle ? otherId ? "캐릭터 그림 해제" : "화풍 이미지 사용 안 함" : applied ? "편집 대상 없음" : "참조 없이 시작"}</option>
         {selected && !items.some(r => r.id === selected) && <option value={selected}>참조 이미지 · {selected.slice(0, 8)}</option>}
-        {items.map(r => <option key={r.id} value={r.id}>{r.name} · {r.width} × {r.height} · {r.sha256.slice(0, 8)}</option>)}
+        {items.map(r => <option key={r.id} value={r.id} disabled={r.id === otherId || (!!other && r.sha256 === other.sha256)}>
+          {r.name} · {r.width} × {r.height} · {r.sha256.slice(0, 8)}
+        </option>)}
       </select>
       {selected && <button type="button" className="icon" disabled={pinned} title={clear} aria-label={clear}
         onClick={() => onSelect()}><X /></button>}
     </div> : <p>PNG, JPEG, WebP 한 장 · 최대 16 MiB</p>}
-    {forStyle && (selected
-      ? <p>자동 편집기에서 화풍·팔레트·조명을 고정합니다. 그림 속 인물이나 구도도 따라올 수 있으니 결과를 비교하세요.</p>
-      : <p>선과 색감, 질감을 참고할 그림 한 장을 선택하세요. 이미지 검수에서 채택한 그림도 사용할 수 있습니다.</p>)}
+    {forStyle && !selected && <p>{secondary ? "첫 그림과 함께 참고할 배경을 고르세요."
+      : "한 장을 공통으로 쓰거나, 캐릭터를 먼저 고른 뒤 배경을 추가할 수 있습니다."}</p>}
     {selected && !image.error && !image.src && <p role="status">참조 이미지 확인 중…</p>}
-    {(image.error || error) && <p className="danger" role="alert">{image.error || error}</p>}
+    {(image.error || (!secondary && error)) && <p className="danger" role="alert">{image.error || error}</p>}
     {file && <ImportDialog file={file} projectId={projectId} cancel={() => pick()} apply={reference => {
       setItems(list => [reference, ...list.filter(item => item.id !== reference.id)]);
       onSelect(reference);

@@ -4,10 +4,12 @@
 param(
     [Parameter(ParameterSetName='Setup')]
     [Parameter(ParameterSetName='Runtime')]
-    [string] $Python = 'python',
+    [Parameter(ParameterSetName='Python')]
+    [string] $Python,
 
     [Parameter(ParameterSetName='Setup')]
     [Parameter(ParameterSetName='Runtime')]
+    [Parameter(ParameterSetName='Python')]
     [ValidateSet('cuda', 'cpu', 'xpu')] [string] $Backend = 'cuda',
 
     [Parameter(ParameterSetName='Setup')]
@@ -16,6 +18,7 @@ param(
 
     [Parameter(ParameterSetName='Setup')]
     [Parameter(ParameterSetName='Verify')]
+    [Parameter(ParameterSetName='Installed')]
     [Parameter(ParameterSetName='Register')]
     [string] $ModelDir,
 
@@ -29,10 +32,17 @@ param(
     [switch] $CopyModels,
 
     [Parameter(Mandatory, ParameterSetName='Verify')] [switch] $VerifyOnly,
+    [Parameter(Mandatory, ParameterSetName='Installed')] [switch] $VerifyInstalled,
+    [Parameter(Mandatory, ParameterSetName='Python')] [switch] $CheckPython,
     [Parameter(Mandatory, ParameterSetName='Register')] [switch] $RegisterOnly,
     [Parameter(Mandatory, ParameterSetName='Runtime')] [switch] $RuntimeOnly
 )
 $ErrorActionPreference = 'Stop'
+foreach ($action in 'VerifyOnly','VerifyInstalled','CheckPython','RegisterOnly','RuntimeOnly') {
+    if ($PSBoundParameters.ContainsKey($action) -and !$PSBoundParameters[$action]) {
+        throw "Invalid switch -$action"
+    }
+}
 $root = Split-Path -Parent $PSScriptRoot
 $runtime = Join-Path $root '.runtime'
 $comfy = Join-Path $runtime 'ComfyUI'
@@ -46,6 +56,9 @@ $py = Join-Path $venv 'Scripts/python.exe'
 $constraints = Join-Path $PSScriptRoot 'comfy-constraints.txt'
 $weights = Get-Content -Raw -LiteralPath (Join-Path $PSScriptRoot 'models.json') | ConvertFrom-Json
 $models = Join-Path $comfy 'models'
+if ($VerifyInstalled -and $ModelDir) {
+    $models = $ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath($ModelDir)
+}
 if ($weights.Count -ne 3) { throw 'Invalid model manifest' }
 foreach ($weight in $weights) {
     if ($weight.subdir -cnotin 'diffusion_models','text_encoders','vae' -or
@@ -58,6 +71,10 @@ foreach ($weight in $weights) {
 function Assert-PlainPath([string] $Path) {
     $current = [IO.Path]::GetFullPath($Path)
     if ($current -notmatch '^[A-Za-z]:[\\/]') { throw 'Use a local drive' }
+    $drive = [IO.DriveInfo]::new([IO.Path]::GetPathRoot($current))
+    if ($drive.DriveType -notin 'Fixed','Removable','CDRom','Ram') {
+        throw "LOCAL_DRIVE · 네트워크 드라이브 대신 연결된 로컬 드라이브를 사용하세요. $current"
+    }
     while ($current) {
         if (Test-Path -LiteralPath $current) {
             $item = Get-Item -Force -LiteralPath $current
@@ -67,6 +84,60 @@ function Assert-PlainPath([string] $Path) {
         }
         $current = Split-Path -Parent $current
     }
+}
+
+# Resolve real executables only. Invoking a WindowsApps alias can open the
+# Microsoft Store, and invoking a Python launcher may install a missing runtime.
+function Get-PythonCandidates([string] $Requested) {
+    if ($Requested -in 'python','python.exe') { $Requested = '' }
+    if ($Requested -and $Requested -match '[\\/]') {
+        $ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath($Requested)
+        return
+    }
+    $names = if ($Requested) { $Requested } else { 'python3.12.exe','python.exe' }
+    Get-Command -CommandType Application -Name $names -All -ErrorAction SilentlyContinue |
+        ForEach-Object { $_.Source }
+    if ($Requested) { return }
+    foreach ($hive in 'HKCU:', 'HKLM:') {
+        $key = Get-Item -LiteralPath "$hive\SOFTWARE\Python\PythonCore\3.12\InstallPath" -ErrorAction SilentlyContinue
+        if ($key) {
+            if ($key.GetValue('ExecutablePath')) { $key.GetValue('ExecutablePath') }
+            elseif ($key.GetValue('')) { Join-Path $key.GetValue('') 'python.exe' }
+        }
+    }
+    Join-Path $env:LOCALAPPDATA 'Programs/Python/Python312/python.exe'
+    Join-Path $env:LOCALAPPDATA 'Python/pythoncore-3.12-64/python.exe'
+    Join-Path $env:ProgramFiles 'Python312/python.exe'
+}
+
+function Read-PythonIdentity([string] $Executable) {
+    $info = & $Executable -I -B -c 'import sys, sysconfig; print(sys.implementation.name, *sys.version_info[:2], sysconfig.get_platform(), int(sys.prefix != sys.base_prefix))' 2>$null
+    if ($LASTEXITCODE -eq 0) { return $info }
+}
+
+function Test-PythonRuntime([string] $Executable, [switch] $RequireVenv) {
+    if ($Executable -match '[\\/]Microsoft[\\/]WindowsApps[\\/][^\\/]+$' -or
+        $Executable -notmatch '\.exe$') { return $false }
+    try {
+        Assert-PlainPath $Executable
+        if (!(Test-Path -LiteralPath $Executable -PathType Leaf)) { return $false }
+        $info = Read-PythonIdentity $Executable
+        return $info -is [string] -and
+            $info -cmatch '^cpython 3 12 win-amd64 [01]$' -and (!$RequireVenv -or $info.EndsWith(' 1'))
+    } catch { return $false }
+}
+
+function Get-SetupPython {
+    if (Test-Path -LiteralPath $venv) {
+        if (!(Test-PythonRuntime $py -RequireVenv)) {
+            throw "PYTHON_VENV · CPython 3.12 Windows x64 가상환경이 필요합니다. 서버 종료 후 기존 $venv 폴더를 별도로 보관하고 -Python 으로 다시 설치하세요."
+        }
+        return $py
+    }
+    foreach ($candidate in (Get-PythonCandidates $Python | Select-Object -Unique)) {
+        if (Test-PythonRuntime $candidate) { return $candidate }
+    }
+    throw 'PYTHON_REQUIRED · CPython 3.12 Windows x64를 설치하고 WindowsApps 실행 별칭을 피해 -Python 에 실제 python.exe 경로를 지정하세요.'
 }
 
 function Assert-ModelFile([string] $Path, $Weight) {
@@ -100,6 +171,11 @@ function Get-ModelPlan {
         $relative = "$($w.subdir)/$name"
         $target = Join-Path $models $relative
         try {
+            if ($VerifyInstalled) {
+                # A valid download outside the loader's subfolder is not an installation.
+                Assert-ModelFile $target $w
+                continue
+            }
             # Existing registrations take precedence. For verification an explicit
             # input folder must be checked on its own, even on a developer's PC.
             $source = $target
@@ -118,6 +194,7 @@ function Get-ModelPlan {
                     }
                 } else {
                     $source = Join-Path $HOME "Downloads/$name"
+                    Assert-PlainPath $source
                     if (!(Test-Path -LiteralPath $source) -and (Test-Path -LiteralPath (Join-Path $root $name))) {
                         $source = Join-Path $root $name
                     }
@@ -166,10 +243,14 @@ function Register-ModelFile($Entry) {
     Write-Host "Registered $target"
 }
 
-if (!$RuntimeOnly) {
+if (!$RuntimeOnly -and !$CheckPython) {
     # Validate all files before creating directories, cloning, installing, or linking.
     $plan = @(Get-ModelPlan)
     if ($VerifyOnly) { return }
+    if ($VerifyInstalled) {
+        Write-Host '세 파일의 설치 위치와 SHA-256을 확인했습니다. 서버의 노드 등록은 앱에서 별도로 점검하세요.'
+        return
+    }
     if ($RegisterOnly) {
         if (!(Test-Path -LiteralPath (Join-Path $comfy 'main.py') -PathType Leaf)) {
             throw '전용 ComfyUI가 없습니다. 먼저 -RuntimeOnly 로 준비하세요.'
@@ -181,6 +262,8 @@ if (!$RuntimeOnly) {
 
 Assert-PlainPath $comfy
 Assert-PlainPath $py
+$interpreter = Get-SetupPython
+if ($CheckPython) { return $interpreter }
 if (!(Test-Path -LiteralPath $runtime)) {
     New-Item -ItemType Directory -Path $runtime | Out-Null
 }
@@ -196,13 +279,10 @@ if ($LASTEXITCODE -or $commit -ne '81ede5430d11d1b4020e8bf0d84fbf990896696e') {
 if ($LASTEXITCODE) { throw 'Local ComfyUI files changed. Check them before continuing.' }
 
 if (!(Test-Path -LiteralPath $venv)) {
-    & $Python -c 'import sys; sys.exit(sys.version_info[:2] != (3, 12))'
-    if ($LASTEXITCODE) { throw 'Pass a Python 3.12 executable with -Python' }
-    & $Python -m venv $venv
+    & $interpreter -I -m venv $venv
     if ($LASTEXITCODE) { throw 'Virtual environment creation failed' }
 }
-& $py -c 'import sys; sys.exit(sys.prefix == sys.base_prefix or sys.version_info[:2] != (3, 12))'
-if ($LASTEXITCODE) { throw 'Expected a Python 3.12 virtual environment' }
+if (!(Test-PythonRuntime $py -RequireVenv)) { throw 'PYTHON_VENV · CPython 3.12 Windows x64 가상환경을 확인하세요.' }
 $wheel = if ($Backend -eq 'cuda') { 'cu130' } else { $Backend }
 $temporary = $null
 try {

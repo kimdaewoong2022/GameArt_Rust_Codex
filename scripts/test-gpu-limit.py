@@ -1,21 +1,23 @@
 """Opt-in ComfyUI integration test. Cap only this process's CUDA allocator.
 
 Run with .runtime/venv after building the gpu_limit Rust release example.
-The ordinary server on 8188 handles the explicitly approved smaller job.
+The explicitly selected local server handles the approved smaller job.
 """
+import argparse
 import asyncio
 import os
 from pathlib import Path
 import subprocess
 import sys
 import tempfile
+from comfy_runtime import check_model_directory
 
 ROOT = Path(__file__).resolve().parents[1]
 COMFY = ROOT / ".runtime" / "ComfyUI"
 EXAMPLE = ROOT / "target" / "release" / "examples" / "gpu_limit.exe"
 
 
-async def exercise(server, work):
+async def exercise(server, work, target):
     from aiohttp import web
     await server.setup()
     runner = web.AppRunner(server.app, access_log=None)
@@ -25,7 +27,9 @@ async def exercise(server, work):
         await web.TCPSite(runner, "127.0.0.1", 0).start()
         server.address, server.port = runner.addresses[0]
         await asyncio.to_thread(
-            subprocess.run, [str(EXAMPLE), str(work / "qa"), str(server.port)],
+            subprocess.run, [str(EXAMPLE), "--server", str(target.server),
+                             "--models", str(target.models), "--limited-port",
+                             str(server.port), str(work / "qa")],
             cwd=ROOT, check=True, timeout=240,
         )
     finally:
@@ -35,7 +39,19 @@ async def exercise(server, work):
         await server.client_session.close()
 
 
+def destination(argv):
+    parser = argparse.ArgumentParser(description=__doc__, allow_abbrev=False)
+    parser.add_argument("--server", type=int, required=True)
+    parser.add_argument("--models", type=Path, required=True)
+    args = parser.parse_args(argv)
+    if not 1 <= args.server <= 65535 or args.server == 1234:
+        parser.error("기본 LM 포트 1234와 다른 ComfyUI 포트를 지정하세요.")
+    check_model_directory(args.models)
+    return args
+
+
 def main():
+    target = destination(sys.argv[1:])
     if not EXAMPLE.is_file() or not (COMFY / "main.py").is_file():
         raise RuntimeError("Prepare the runtime and build the gpu_limit example first")
     os.environ.update(HF_HUB_OFFLINE="1", HF_HUB_DISABLE_TELEMETRY="1", DO_NOT_TRACK="1")
@@ -49,7 +65,7 @@ def main():
         "--offline", "--disable-all-custom-nodes", "--disable-auto-launch",
         "--disable-product-tips", "--disable-metadata", "--disable-dynamic-vram",
         "--disable-cuda-malloc", "--base-directory", str(work),
-        "--models-directory", str(COMFY / "models"),
+        "--models-directory", str(target.models),
     ]
     import torch
     # Do not allocate filler tensors or change device-wide settings.
@@ -59,7 +75,7 @@ def main():
     import main as comfy_main
     loop, server, _ = comfy_main.start_comfyui()
     try:
-        loop.run_until_complete(exercise(server, work))
+        loop.run_until_complete(exercise(server, work, target))
     finally:
         server.asset_manager.shutdown()
         loop.close()

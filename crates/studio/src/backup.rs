@@ -71,6 +71,14 @@ fn inventory(conn: &Connection) -> Result<BTreeMap<String, String>> {
     if conn.query_row("PRAGMA integrity_check", [], |r| r.get::<_, String>(0))? != "ok" {
         return Err(CORRUPT);
     }
+    // A job may still refer to any previous version, including one whose
+    // style images were removed in a later revision.
+    let mut styles = conn.prepare("SELECT input_json FROM style_revisions")?;
+    for raw in styles.query_map([], |row| row.get::<_, String>(0))? {
+        let input: crate::ProjectInput = serde_json::from_str(&raw?)?;
+        input.validate()?;
+        input.style.confirmed_images(conn)?;
+    }
     // A valid foreign key may still point to the wrong approved version. Check all three
     // records of ancestry and verify that promoted references have identical contents.
     for invalid in [
@@ -78,13 +86,8 @@ fn inventory(conn: &Connection) -> Result<BTreeMap<String, String>> {
         "SELECT 1 FROM jobs j LEFT JOIN assets a ON a.job_id=j.id
          WHERE j.state='succeeded' AND a.id IS NULL",
         "SELECT 1 FROM style_revisions s
-         LEFT JOIN reference_images i ON i.id=json_extract(s.input_json,'$.style.styleReferenceId')
-         LEFT JOIN reference_origins o ON o.reference_id=i.id
-         LEFT JOIN trashed_assets t ON t.job_id=o.parent_job_id
-         WHERE json_extract(s.input_json,'$.style.styleReferenceId') IS NOT NULL
-            AND (i.id IS NULL OR i.rights_confirmed!=1 OR t.job_id IS NOT NULL)",
-        "SELECT 1 FROM style_revisions s
-         JOIN reference_origins o ON o.reference_id=json_extract(s.input_json,'$.style.styleReferenceId')
+         JOIN reference_origins o ON o.reference_id IN (json_extract(s.input_json,'$.style.styleReferenceId'),
+                                                       json_extract(s.input_json,'$.style.secondaryStyleReferenceId'))
          JOIN jobs prior ON prior.id=o.parent_job_id
          JOIN recipes r ON r.version=s.version AND json_extract(r.batch_json,'$.projectStyle')
          JOIN jobs child ON child.batch_id=r.batch_id WHERE prior.rowid>=child.rowid",

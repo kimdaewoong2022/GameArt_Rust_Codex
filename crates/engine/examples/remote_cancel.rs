@@ -1,4 +1,6 @@
 //! Opt-in smoke test. Run only against a dedicated local ComfyUI.
+#[path = "support/server_args.rs"]
+mod server_args;
 use anyhow::{Context, Result, ensure};
 use gameart_engine::{Engine, Settings};
 use serde_json::json;
@@ -9,15 +11,18 @@ use std::{
 use uuid::Uuid;
 
 fn main() -> Result<()> {
+    let mut args = std::env::args().skip(1);
     ensure!(
-        std::env::args().nth(1).as_deref() == Some("--dedicated-local"),
+        args.next().as_deref() == Some("--dedicated-local"),
         "전용 로컬 서버를 사용할 때만 --dedicated-local 옵션을 지정하세요."
     );
+    let target = server_args::parse(&mut args)?;
+    ensure!(args.next().is_none(), "예상하지 못한 인수입니다.");
     let dir = tempfile::tempdir()?;
     let engine = Engine::open(dir.path())?;
     let report = engine.diagnose(Settings {
         dedicated_comfy: true,
-        ..Settings::default()
+        ..target
     })?;
     ensure!(report.ready, "로컬 전용 ComfyUI와 모델을 확인하세요.");
     let db = &engine.studio;

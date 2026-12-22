@@ -88,6 +88,9 @@ fn trial_project(engine: &Engine) -> Result<String> {
             aspect: "1:1".into(),
             style: Style {
                 style_reference_id: None,
+                secondary_style_reference_id: None,
+                palette_strength: 0,
+                use_style_swatches: false,
                 technique: String::new(),
                 palette: "노을".into(),
                 line: "연필".into(),
@@ -164,6 +167,12 @@ impl Engine {
                 name: "시험 생성 기록".into(), status: "warning",
                 detail: "generation-trials.json을 읽을 수 없습니다. 기존 기록을 별도 보관하고 다시 점검하세요.".into(),
             }),
+        }
+        for (id, reason) in self.studio.unavailable_projects() {
+            report.checks.push(diagnostics::Check {
+                name: "프로젝트 열기 보류".into(), status: "warning",
+                detail: format!("프로젝트 {id} · {reason} 원본 폴더를 보관하고, 백업·복원에서 정상 백업을 새 프로젝트로 복원하세요."),
+            });
         }
         for (id, version) in self.studio.unsupported_projects() {
             report.checks.push(diagnostics::Check {

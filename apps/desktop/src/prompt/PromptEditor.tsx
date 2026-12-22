@@ -279,7 +279,7 @@ function EditorDialog({ draft, genre, projectId, style, apply }: EditorProps) {
           </div>
           {length > 4000 ? <p className="danger" role="alert">변형 문구를 포함해 4,000자 이하로 줄여 주세요.</p>
             : warning ? <p className="warn" role="status">{warning}</p>
-            : <p>{style && Object.values(style).some(value => value?.trim()) && `스타일 v${draft.version} 자동 적용 · `}
+            : <p>{style && Object.values(style).some(value => typeof value === "string" && value.trim()) && `스타일 v${draft.version} 자동 적용 · `}
               최종 문구와 글자 수는 작업실의 조합 미리보기에서 확인하세요.</p>}
         </div>
       </div>

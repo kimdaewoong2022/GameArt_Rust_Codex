@@ -80,7 +80,7 @@ export function editorContext(draft: Draft, style?: Style) {
   const specified = (...keys: string[]) => keys.some(key => draft.locks?.[key]?.trim() || draft.scene?.[key]?.trim());
   // The image supplies these directions when a written value is absent. Leave
   // the subject and composition editable, including for style-only requests.
-  const image = style?.styleReferenceId ? "기준 화풍 이미지" : undefined;
+  const image = style?.secondaryStyleReferenceId ? "캐릭터·배경 화풍 이미지" : style?.styleReferenceId ? "기준 화풍 이미지" : undefined;
   const projectFields: Partial<Record<Field, string>> = draft.projectStyle && style ? {
     style: techniqueName(style.technique) || image, lighting: style.lighting.trim() || image,
     palette: style.palette.trim() || image,

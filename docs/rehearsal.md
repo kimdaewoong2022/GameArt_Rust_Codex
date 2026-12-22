@@ -30,12 +30,26 @@
 
 ### 재현 방법
 
-저장소 루트의 새 PowerShell에서 실행한다. `bases` 결과의 세션 UUID를 다음 단계에 쓴다. `.local/scenarios/<세션>/projects/<프로젝트>/originals`에서 시드별 결과를 확인하고 번호를 선택한다. 첫 두 단계는 GPU를 사용한다. 마지막 단계는 해당 시험 프로젝트에서만 가상 승인과 철회를 기록한다.
+저장소 루트의 새 PowerShell에서 한 단계씩 실행한다. **처음 두 단계는 실제 생성**이며 지정한 로컬 ComfyUI에 입력·결과와 이력이 남을 수 있다. 앱의 저장 설정은 사용하지 않는다. [서버와 모델](runtime.md)을 확인해 포트 번호와 `models` 폴더 절대 경로를 지정한다. 아래 경로는 전용 서버 기준이다.
+
+먼저 `bases`로 전신 4장과 낮 배경 2장을 만든다.
 
 ~~~powershell
-cargo run --release --locked -p gameart-engine --example scenario -- bases
+$port = Read-Host "ComfyUI 포트 번호"
+$models = "$PWD\.runtime\ComfyUI\models"
+cargo run --release --locked -p gameart-engine --example scenario -- bases --server $port --models $models
+~~~
+
+`.local/scenarios/<세션>/projects/<프로젝트>/originals`에서 결과를 확인한다. 같은 PowerShell에서 `derive`로 파생본 11장을 만든다. 예시는 전신 2번과 낮 배경 1번을 사용한다.
+
+~~~powershell
 $session = Read-Host "출력된 session UUID"
-cargo run --release --locked -p gameart-engine --example scenario -- derive $session 2 1
+cargo run --release --locked -p gameart-engine --example scenario -- derive --server $port --models $models $session 2 1
+~~~
+
+마지막 `verify`는 GPU와 서버 없이 해당 시험 프로젝트에서 가상 승인·철회, 출력, 백업·복원을 검사한다. 예시는 세 방향에서 모두 2번을 선택한다.
+
+~~~powershell
 cargo run --release --locked -p gameart-engine --example scenario -- verify $session 2 2 2
 ~~~
 
@@ -45,11 +59,13 @@ cargo run --release --locked -p gameart-engine --example scenario -- verify $ses
 
 원래의 8188 서버에서 같은 시드 706198과 원래 작업 ID를 참조하는 새 작업을 완료했다. 첫 시도 6,788ms, 재시험 5,970ms, PNG SHA-256은 두 번 모두 `59ce7aa0428b721b087270e72dd8d4995f3789083c66f8e76c577290db3197ab`였다. 원래 실패 기록은 유지됐다. 축소 시험은 정상적인 자원 제한의 서버에서 했다. 장치 전체를 고갈시키거나 제한된 서버의 동일 조건에서 축소만으로 복구되는지 시험하지는 않았다.
 
-전용 서버가 비어 있고 다른 GPU 작업이 없을 때 아래 명령으로 재현한다. 측정 시 전용 서버의 유휴 모델 캐시도 해제했다. 테스트 스크립트는 별도 프로세스의 CUDA 할당량과 로컬 임시 포트만 사용한다.
+전용 서버가 비어 있고 다른 GPU 작업이 없을 때만 재현한다. **실제 요청은 제한 서버에 1건, 예상한 메모리 오류 후 정상 서버에 축소본 1건**이다. 결과와 실행 이력이 남을 수 있다. 측정 시 전용 서버의 유휴 모델 캐시도 해제했다. `--server`에는 **축소 재시도용 정상 서버**의 포트를 입력한다. 스크립트가 별도 프로세스에서 CUDA 할당량을 제한하고 임시 포트를 선택한다. 두 포트가 같으면 시험을 중단한다.
 
 ~~~powershell
 cargo build --release --locked -p gameart-engine --example gpu_limit
-.\.runtime\venv\Scripts\python.exe scripts/test-gpu-limit.py
+$port = Read-Host "정상 ComfyUI 서버 포트 번호"
+$models = "$PWD\.runtime\ComfyUI\models"
+.\.runtime\venv\Scripts\python.exe scripts/test-gpu-limit.py --server $port --models $models
 ~~~
 
 ## Windows 화면과 설치 파일

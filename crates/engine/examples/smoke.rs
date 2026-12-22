@@ -1,4 +1,6 @@
 //! Optional local smoke test. Without an explicit data path all results are temporary.
+#[path = "support/server_args.rs"]
+mod server_args;
 use anyhow::{Context, Result, ensure};
 use base64::{Engine as _, engine::general_purpose::STANDARD};
 use gameart_engine::{Engine, edit_graph_hash, import_reference};
@@ -7,7 +9,8 @@ use std::{path::PathBuf, time::Instant};
 use uuid::Uuid;
 
 fn main() -> Result<()> {
-    let mode = std::env::args().nth(1).unwrap_or_default();
+    let mut args = std::env::args().skip(1);
+    let mode = args.next().unwrap_or_default();
     ensure!(
         matches!(
             mode.as_str(),
@@ -15,19 +18,24 @@ fn main() -> Result<()> {
         ),
         "지원하지 않는 시험 모드"
     );
+    let target = match mode.as_str() {
+        "" | "--simulate" => None,
+        _ => Some(server_args::parse(&mut args)?),
+    };
     let temp;
-    let base = if let Some(path) = std::env::args_os().nth(2) {
+    let base = if let Some(path) = args.next() {
         PathBuf::from(path)
     } else {
         temp = tempfile::tempdir()?;
         temp.path().to_owned()
     };
+    ensure!(args.next().is_none(), "시험 폴더는 한 곳만 지정하세요.");
     let engine = Engine::open(&base)?;
     let simulate = mode == "--simulate";
     let edit = mode == "--edit";
     if !simulate {
         let start = Instant::now();
-        let report = engine.diagnose(engine.settings())?;
+        let report = engine.diagnose(target.unwrap_or_else(|| engine.settings()))?;
         for check in &report.checks {
             println!("{} {} · {}", check.status, check.name, check.detail);
         }
@@ -57,6 +65,9 @@ fn main() -> Result<()> {
         aspect: "16:9".into(),
         style: Style {
             style_reference_id: None,
+            secondary_style_reference_id: None,
+            palette_strength: 0,
+            use_style_swatches: false,
             technique: String::new(),
             palette: "이끼색, 황동, 새벽빛".into(),
             line: "가는 잉크선".into(),

@@ -3,7 +3,7 @@ use gameart_studio::ReviewInput;
 use image::{DynamicImage, ImageFormat};
 use serde_json::{Value, json};
 use std::{
-    io::{BufRead, BufReader, Cursor, Read},
+    io::{BufRead, BufReader, Cursor, Read, Write},
     net::{TcpListener, TcpStream},
 };
 use uuid::Uuid;

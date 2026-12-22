@@ -1,4 +1,6 @@
 //! Explicit opt-in, separate from cargo test. Uses the pinned local engine.
+#[path = "support/server_args.rs"]
+mod server_args;
 use anyhow::{Context, Result, ensure};
 use gameart_engine::Engine;
 use gameart_studio::Batch;
@@ -11,14 +13,13 @@ use std::{
 use uuid::Uuid;
 
 fn main() -> Result<()> {
-    let path = PathBuf::from(
-        std::env::args_os()
-            .nth(1)
-            .context("시험용 절대 폴더를 지정하세요.")?,
-    );
+    let mut args = std::env::args().skip(1);
+    let target = server_args::parse(&mut args)?;
+    let path = PathBuf::from(args.next().context("시험용 절대 폴더를 지정하세요.")?);
+    ensure!(args.next().is_none(), "시험 폴더는 한 곳만 지정하세요.");
     let engine = Engine::open(&path)?;
     let start = Instant::now();
-    let report = engine.diagnose(engine.settings())?;
+    let report = engine.diagnose(target)?;
     ensure!(report.ready, "로컬 ComfyUI 및 모델을 확인하세요.");
     println!("diagnosis_ms={}", start.elapsed().as_millis());
     let db = &engine.studio;

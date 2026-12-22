@@ -43,6 +43,7 @@ function ModelHelp() {
 }
 
 export function generationStatus(report: Diagnosis | null) {
+  if (report?.status === "SETTINGS_INVALID") return "연결 설정 복구 필요";
   const edit = editAvailable(report, report?.settings.lowMemory);
   if (report?.ready) return edit ? "생성·편집 환경 준비됨" : "문구 생성 환경 준비됨";
   if (edit) return "참조 편집 환경 준비됨";
@@ -68,6 +69,9 @@ export function Diagnostics({ saved, diagnosis, busy, run, trial, testGeneration
     <div className="stack">
     <section className="panel padded">
       <h2 className="flex"><Cpu />로컬 연결 설정</h2>
+      {diagnosis?.status === "SETTINGS_INVALID" && <p className="warn" role="alert">
+        기존 설정을 읽을 수 없어 기본값을 표시합니다. 폴더와 포트를 확인한 뒤 저장하면 기존 설정을 별도로 보관하고 서버 연결을 다시 점검합니다.
+      </p>}
       <form onSubmit={e => { e.preventDefault(); if (!busy && !trial) run(fields); }}>
         <fieldset className="stack" disabled={busy || !!trial}>
         <label>ComfyUI 모델 폴더

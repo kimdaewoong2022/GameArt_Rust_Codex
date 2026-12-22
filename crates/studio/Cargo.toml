@@ -6,6 +6,7 @@ publish = false
 license = "MIT"
 
 [dependencies]
+image = { version = "0.25", default-features = false, features = ["png"] }
 chrono = { version = "0.4", default-features = false, features = ["std"] }
 rusqlite = { version = "0.37", features = ["bundled","backup"] }
 serde = { version = "1", features = ["derive"] }

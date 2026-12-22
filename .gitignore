@@ -53,6 +53,8 @@ rustc-ice-*.txt
 __pycache__/
 *.pyc
 generation-trials.json
+settings.json
+settings-recovery-*.json
 *.download
 *.bin
 /backups/

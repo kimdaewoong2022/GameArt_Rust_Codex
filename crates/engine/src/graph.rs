@@ -2,6 +2,7 @@ use crate::weights::hash;
 use anyhow::{Context, Result, ensure};
 use gameart_studio::{Job, MAX_REFERENCE_AXIS, PortraitCrop, is_rear_view};
 use serde_json::{Value, json};
+use sha2::{Digest, Sha256};
 use uuid::Uuid;
 
 struct Workflow {
@@ -26,6 +27,31 @@ const EDIT_LOW_MEMORY: Workflow = Workflow {
 };
 const TRANSFORM: &str = "77";
 const HORIZONTAL: &str = "y-axis: horizontally";
+const SWATCH_VERSION: &str = "swatches_v1";
+
+/// Stable, versioned server name for a derived style sample. Never overwrite
+/// the original, even when the content slot uses exactly the same source.
+pub fn swatch_upload_id(id: &str) -> String {
+    let hash = Sha256::digest(format!("{SWATCH_VERSION}:{id}"));
+    let mut bytes = [0; 16];
+    bytes.copy_from_slice(&hash[..16]);
+    Uuid::from_bytes(bytes).to_string()
+}
+
+pub(crate) fn upload_ids(job: &Job) -> [Option<String>; 3] {
+    let style = |id: &str| {
+        if job.use_style_swatches {
+            swatch_upload_id(id)
+        } else {
+            id.to_owned()
+        }
+    };
+    [
+        job.reference_id.clone(),
+        job.style_reference_id.as_deref().map(style),
+        job.secondary_style_reference_id.as_deref().map(style),
+    ]
+}
 
 #[derive(Clone, Copy)]
 enum Transform {
@@ -57,13 +83,12 @@ impl Transform {
     }
 }
 
-// Extra images (a face or a separate style sample) cost one quarter of the
-// current profile's pixel budget. Append to both branches in prompt order.
-fn append_reference(graph: &mut Value, image: &str, [scale, encode, pos, neg]: [&str; 4]) {
+// Append to both conditioning chains in prompt order. The face crop and
+// supplemental style group each use one quarter of the content budget.
+fn append_reference(graph: &mut Value, image: &str, [scale, encode, pos, neg]: [&str; 4], mp: f64) {
     graph[scale] = graph["75:80"].clone();
     graph[scale]["inputs"]["image"] = json!([image, 0]);
-    graph[scale]["inputs"]["megapixels"] =
-        json!(graph["75:80"]["inputs"]["megapixels"].as_f64().unwrap() / 4.0);
+    graph[scale]["inputs"]["megapixels"] = json!(mp);
     graph[encode] = graph["75:122"].clone();
     graph[encode]["inputs"]["pixels"] = json!([scale, 0]);
     for (id, branch) in [(pos, "positive"), (neg, "negative")] {
@@ -90,7 +115,8 @@ fn template(workflow: &Workflow, transform: Option<Transform>) -> Value {
         if matches!(transform, Transform::Identity(_)) {
             // Image 1 remains the whole figure. Image 2 comes from the same verified
             // upload, cropped before scaling. ReferenceLatent appends to both chains.
-            append_reference(&mut graph, TRANSFORM, ["78", "79", "80", "81"]);
+            let mp = graph["75:80"]["inputs"]["megapixels"].as_f64().unwrap() / 4.0;
+            append_reference(&mut graph, TRANSFORM, ["78", "79", "80", "81"], mp);
         } else {
             graph["75:80"]["inputs"]["image"] = json!([TRANSFORM, 0]);
         }
@@ -98,13 +124,49 @@ fn template(workflow: &Workflow, transform: Option<Transform>) -> Value {
     graph
 }
 
-fn with_style(workflow: &Workflow, transform: Option<Transform>, additional: bool) -> Value {
+#[derive(Clone, Copy, PartialEq)]
+enum Styles {
+    Base,      // No image or a single input on the existing edit graph.
+    Extra,     // Content, then a style reference.
+    Pair,      // Two style references alone.
+    ExtraPair, // Content, then two style references.
+}
+
+impl Styles {
+    fn for_job(job: &Job) -> Self {
+        match (
+            job.reference_id.is_some(),
+            job.style_reference_id.is_some(),
+            job.secondary_style_reference_id.is_some(),
+        ) {
+            (true, true, true) => Self::ExtraPair,
+            (false, true, true) => Self::Pair,
+            (true, true, false) => Self::Extra,
+            _ => Self::Base,
+        }
+    }
+}
+
+fn with_style(workflow: &Workflow, transform: Option<Transform>, layout: Styles) -> Value {
     let mut graph = template(workflow, transform);
-    // A single style input uses the original edit graph. When another image
-    // provides content, keep its crops intact and append the style last.
-    if additional {
-        graph["82"] = graph["76"].clone();
-        append_reference(&mut graph, "82", ["83", "84", "85", "86"]);
+    if layout == Styles::Base {
+        return graph;
+    }
+    let budget = graph["75:80"]["inputs"]["megapixels"].as_f64().unwrap();
+    let mp = match layout {
+        Styles::Pair => {
+            graph["75:80"]["inputs"]["megapixels"] = json!(budget / 2.0);
+            budget / 2.0
+        }
+        Styles::Extra => budget / 4.0,
+        Styles::ExtraPair => budget / 8.0,
+        Styles::Base => unreachable!(),
+    };
+    graph["82"] = graph["76"].clone();
+    append_reference(&mut graph, "82", ["83", "84", "85", "86"], mp);
+    if layout == Styles::ExtraPair {
+        graph["87"] = graph["76"].clone();
+        append_reference(&mut graph, "87", ["88", "89", "90", "91"], mp);
     }
     graph
 }
@@ -112,6 +174,23 @@ fn with_style(workflow: &Workflow, transform: Option<Transform>, additional: boo
 // ComfyUI clamps out-of-range coordinates and silently truncates rectangles.
 // A square that would be clipped must never reach the server.
 fn validate_options(job: &Job) -> Result<()> {
+    ensure!(
+        !job.use_style_swatches || job.secondary_style_reference_id.is_some(),
+        "화풍 조각을 사용하려면 캐릭터와 배경 화풍 이미지가 모두 필요합니다."
+    );
+    ensure!(
+        job.reference_ids()
+            .all(|id| Uuid::try_parse(id).is_ok_and(|v| v.to_string() == id)),
+        "잘못된 참조 이미지 ID"
+    );
+    ensure!(
+        job.palette_strength <= 100
+            && (job.palette_strength == 0 || job.style_reference_id.is_some())
+            && (job.secondary_style_reference_id.is_none()
+                || (job.style_reference_id.is_some()
+                    && job.style_reference_id != job.secondary_style_reference_id)),
+        "캐릭터·배경 화풍 이미지와 팔레트 보정 강도를 확인하세요."
+    );
     ensure!(
         job.style_reference_id.is_none() || job.project_style,
         "화풍 기준 이미지는 프로젝트 스타일 적용이 필요합니다."
@@ -188,6 +267,10 @@ pub(crate) fn validate_transform(job: &Job, width: u32, height: u32) -> Result<(
 }
 
 pub(crate) fn has_composite(job: &Job) -> bool {
+    job.use_style_swatches || job.palette_strength > 0 || has_protected_regions(job)
+}
+
+pub(crate) fn has_protected_regions(job: &Job) -> bool {
     job.face_mask.is_some()
         || !job.rear_patches.is_empty()
         || job
@@ -216,10 +299,6 @@ pub(crate) fn server_size(job: &Job) -> (u32, u32) {
 
 pub(crate) fn uses_images(job: &Job) -> bool {
     job.reference_id.is_some() || job.style_reference_id.is_some()
-}
-
-fn additional_style(job: &Job) -> bool {
-    job.reference_id.is_some() && job.style_reference_id.is_some()
 }
 
 fn workflow(job: &Job) -> &'static Workflow {
@@ -268,7 +347,7 @@ pub fn graph_hash_for_job(job: &Job) -> String {
             Some(Transform::Identity(_)) => "identity_dual_v1",
             None => "style_reference_v1",
         };
-        let mut graph = with_style(workflow(job), transform, additional_style(job));
+        let mut graph = with_style(workflow(job), transform, Styles::for_job(job));
         graph.sort_all_objects();
         let mut recipe = format!("{version}\n{graph}");
         if let Some(edit) = &job.identity {
@@ -307,6 +386,13 @@ pub fn graph_hash_for_job(job: &Job) -> String {
                 write!(recipe, "\n{},{},{},{}", patch.x, patch.y, patch.w, patch.h).unwrap();
             }
         }
+        if job.use_style_swatches {
+            recipe.push('\n');
+            recipe.push_str(SWATCH_VERSION);
+        }
+        if job.palette_strength > 0 {
+            recipe.push_str(&format!("\npalette_oklab_v1\n{}", job.palette_strength));
+        }
         hash(recipe.as_bytes())
     } else {
         hash(workflow(job).api.as_bytes())
@@ -314,15 +400,15 @@ pub fn graph_hash_for_job(job: &Job) -> String {
 }
 
 pub(crate) fn check_nodes(info: &Value, version: &str) -> Result<()> {
-    check(&TEXT, info, version, None, false)
+    check(&TEXT, info, version, None, Styles::Base)
 }
 
 pub(crate) fn check_edit_nodes(info: &Value, version: &str) -> Result<()> {
-    check(&EDIT, info, version, None, false)
+    check(&EDIT, info, version, None, Styles::Base)
 }
 
 pub(crate) fn check_low_memory_edit_nodes(info: &Value, version: &str) -> Result<()> {
-    check(&EDIT_LOW_MEMORY, info, version, None, false)
+    check(&EDIT_LOW_MEMORY, info, version, None, Styles::Base)
 }
 
 pub(crate) fn check_job_nodes(job: &Job, info: &Value, version: &str) -> Result<()> {
@@ -332,7 +418,7 @@ pub(crate) fn check_job_nodes(job: &Job, info: &Value, version: &str) -> Result<
         info,
         version,
         Transform::for_job(job),
-        additional_style(job),
+        Styles::for_job(job),
     )
 }
 
@@ -341,9 +427,9 @@ fn check(
     info: &Value,
     version: &str,
     transform: Option<Transform>,
-    additional: bool,
+    layout: Styles,
 ) -> Result<()> {
-    let api = with_style(workflow, transform, additional);
+    let api = with_style(workflow, transform, layout);
     let mut spec: Value = serde_json::from_str(workflow.manifest)?;
     if let Some(transform) = transform {
         let class = transform.class();
@@ -360,13 +446,24 @@ fn check(
             }
         }
     }
-    if additional {
+    if layout != Styles::Base {
         for (id, class) in [
             ("82", "LoadImage"),
             ("83", "ImageScaleToTotalPixels"),
             ("84", "VAEEncode"),
             ("85", "ReferenceLatent"),
             ("86", "ReferenceLatent"),
+        ] {
+            spec["nodes"][id] = json!(class);
+        }
+    }
+    if layout == Styles::ExtraPair {
+        for (id, class) in [
+            ("87", "LoadImage"),
+            ("88", "ImageScaleToTotalPixels"),
+            ("89", "VAEEncode"),
+            ("90", "ReferenceLatent"),
+            ("91", "ReferenceLatent"),
         ] {
             spec["nodes"][id] = json!(class);
         }
@@ -457,35 +554,33 @@ pub(crate) fn matches_reference(api: &Value, job: &Job) -> bool {
     if validate_options(job).is_err() {
         return false;
     }
-    let additional = additional_style(job);
-    if api.get("82").is_some() != additional {
+    let layout = Styles::for_job(job);
+    if api.get("82").is_some() != (layout != Styles::Base)
+        || api.get("87").is_some() != (layout == Styles::ExtraPair)
+    {
         return false;
     }
-    let Some(id) = job
-        .reference_id
-        .as_ref()
-        .or(job.style_reference_id.as_ref())
-    else {
+    if !uses_images(job) {
         return api["76"]["class_type"] != "LoadImage";
-    };
-    let same_upload = |node: &str, id: &str| {
-        Uuid::try_parse(id).is_ok_and(|v| v.to_string() == id)
-            && api[node]["class_type"] == "LoadImage"
-            && api[node]["inputs"]["image"] == format!("gameart/{id}.png")
-    };
-    if !same_upload("76", id) {
-        return false;
     }
-    if let Some(style) = &job.style_reference_id
-        && ((additional && !same_upload("82", style))
-            || api["75:74"]["inputs"]["text"] != job.prompt
+    // File uploads are deduplicated, but each role retains its own graph slot.
+    let slots = upload_ids(job).into_iter().flatten();
+    for (id, node) in slots.zip(["76", "82", "87"]) {
+        if api[node]["class_type"] != "LoadImage"
+            || api[node]["inputs"]["image"] != format!("gameart/{id}.png")
+        {
+            return false;
+        }
+    }
+    if job.style_reference_id.is_some()
+        && (api["75:74"]["inputs"]["text"] != job.prompt
             || api["75:73"]["inputs"]["noise_seed"].as_u64() != job.seed.parse().ok())
     {
         return false;
     }
     // ComfyUI coerces FLOAT literals and may add runtime metadata. Bind both
     // the actual reference scale and its wiring on recovery or cancellation.
-    let expected = with_style(workflow(job), Transform::for_job(job), additional);
+    let expected = with_style(workflow(job), Transform::for_job(job), layout);
     let same_scale = |id: &str| {
         let scale = &api[id]["inputs"];
         let expected_scale = &expected[id]["inputs"];
@@ -496,7 +591,8 @@ pub(crate) fn matches_reference(api: &Value, job: &Job) -> bool {
     let (width, height) = server_size(job);
     same_scale("75:80")
         && (expected.get("78").is_none() || same_scale("78"))
-        && (!additional || same_scale("83"))
+        && (layout == Styles::Base || same_scale("83"))
+        && (layout != Styles::ExtraPair || same_scale("88"))
         && api.get(TRANSFORM).is_some() == expected.get(TRANSFORM).is_some()
         && api[TRANSFORM]["inputs"] == expected[TRANSFORM]["inputs"]
         && ["75:62", "75:66"]
@@ -517,19 +613,30 @@ pub(crate) fn build(job: &Job, uploaded: Option<&str>) -> Result<Value> {
     build_with_style(job, uploaded, None)
 }
 
+#[cfg(test)]
 pub(crate) fn build_with_style(
     job: &Job,
     uploaded: Option<&str>,
     style: Option<&str>,
 ) -> Result<Value> {
+    build_with_styles(job, uploaded, style, None)
+}
+
+pub(crate) fn build_with_styles(
+    job: &Job,
+    uploaded: Option<&str>,
+    style: Option<&str>,
+    secondary: Option<&str>,
+) -> Result<Value> {
     ensure!(
         job.reference_id.is_some() == uploaded.is_some()
-            && job.style_reference_id.is_some() == style.is_some(),
+            && job.style_reference_id.is_some() == style.is_some()
+            && job.secondary_style_reference_id.is_some() == secondary.is_some(),
         "참조 이미지와 작업 유형이 일치하지 않습니다."
     );
     validate_options(job)?;
     let workflow = workflow(job);
-    let mut graph = with_style(workflow, Transform::for_job(job), additional_style(job));
+    let mut graph = with_style(workflow, Transform::for_job(job), Styles::for_job(job));
     let manifest: Value = serde_json::from_str(workflow.manifest)?;
     let seed = job.seed.parse::<u64>()?;
     ensure!(
@@ -564,8 +671,13 @@ pub(crate) fn build_with_style(
         patch("reference", json!(path))?;
         patch("schedulerWidth", json!(width))?;
         patch("schedulerHeight", json!(height))?;
-        if additional_style(job) {
-            graph["82"]["inputs"]["image"] = json!(style);
+        for (path, node) in [uploaded, style, secondary]
+            .into_iter()
+            .flatten()
+            .skip(1)
+            .zip(["82", "87"])
+        {
+            graph[node]["inputs"]["image"] = json!(path);
         }
         ensure!(
             matches_reference(&graph, job),
@@ -782,6 +894,192 @@ mod tests {
     }
 
     #[test]
+    fn two_styles_share_one_budget_and_each_has_its_own_reference_latent() {
+        let first = Uuid::new_v4().to_string();
+        let second = Uuid::new_v4().to_string();
+        let person = format!("gameart/{first}.png");
+        let place = format!("gameart/{second}.png");
+        for low in [false, true] {
+            let paired = Job {
+                reference_id: None,
+                project_style: true,
+                style_reference_id: Some(first.clone()),
+                secondary_style_reference_id: Some(second.clone()),
+                low_memory: low,
+                ..job()
+            };
+            let g = build_with_styles(&paired, None, Some(&person), Some(&place)).unwrap();
+            assert!(matches_reference(&g, &paired));
+            assert_eq!(g["76"]["inputs"]["image"], person);
+            assert_eq!(g["82"]["inputs"]["image"], place);
+            for id in ["75:80", "83"] {
+                assert_eq!(g[id]["inputs"]["megapixels"], if low { 0.25 } else { 0.5 });
+            }
+            assert_eq!(g["83"]["inputs"]["image"], json!(["82", 0]));
+            assert_eq!(g["84"]["inputs"]["pixels"], json!(["83", 0]));
+            for (id, previous, branch) in
+                [("85", "75:123", "positive"), ("86", "75:121", "negative")]
+            {
+                assert_eq!(g[id]["inputs"]["conditioning"], json!([previous, 0]));
+                assert_eq!(g[id]["inputs"]["latent"], json!(["84", 0]));
+                assert_eq!(g["75:63"]["inputs"][branch], json!([id, 0]));
+            }
+            assert!(build_with_style(&paired, None, Some(&person)).is_err());
+            assert!(build_with_styles(&paired, None, Some(&place), Some(&person)).is_err());
+            let mut changed = paired.clone();
+            changed.secondary_style_reference_id = None;
+            assert!(!matches_reference(&g, &changed));
+            assert_ne!(graph_hash_for_job(&paired), graph_hash_for_job(&changed));
+            for (node, value) in [
+                ("/83/inputs/megapixels", json!(1)),
+                ("/75:80/inputs/megapixels", json!(1)),
+                ("/82/inputs/image", json!(person)),
+                ("/86/inputs/conditioning", json!(["75:82", 0])),
+            ] {
+                let mut altered = g.clone();
+                *altered.pointer_mut(node).unwrap() = value;
+                assert!(!matches_reference(&altered, &paired));
+            }
+        }
+    }
+
+    #[test]
+    fn swatches_are_bound_to_new_server_slots_and_keep_shared_content_intact() {
+        let mut pair = Job {
+            reference_id: None,
+            project_style: true,
+            style_reference_id: Some(Uuid::new_v4().to_string()),
+            secondary_style_reference_id: Some(Uuid::new_v4().to_string()),
+            ..job()
+        };
+        let [a, b] = [
+            pair.style_reference_id.clone().unwrap(),
+            pair.secondary_style_reference_id.clone().unwrap(),
+        ];
+        let paths = [&a, &b].map(|id| format!("gameart/{id}.png"));
+        let swatches = [&a, &b].map(|id| format!("gameart/{}.png", swatch_upload_id(id)));
+        assert_ne!(paths, swatches);
+        for shared in [false, true] {
+            pair.reference_id = shared.then(|| a.clone());
+            let content = shared.then_some(paths[0].as_str());
+            let graph =
+                build_with_styles(&pair, content, Some(&paths[0]), Some(&paths[1])).unwrap();
+            let sampled = Job {
+                use_style_swatches: true,
+                ..pair.clone()
+            };
+            assert_ne!(graph_hash_for_job(&sampled), graph_hash_for_job(&pair));
+            assert!(has_composite(&sampled));
+            assert!(!matches_reference(&graph, &sampled));
+            let changed =
+                build_with_styles(&sampled, content, Some(&swatches[0]), Some(&swatches[1]))
+                    .unwrap();
+            assert!(matches_reference(&changed, &sampled));
+            assert!(!matches_reference(&changed, &pair));
+            assert!(
+                build_with_styles(&sampled, content, Some(&paths[0]), Some(&swatches[1])).is_err()
+            );
+            if shared {
+                assert_eq!(changed["76"]["inputs"]["image"], paths[0]);
+                assert_eq!(changed["82"]["inputs"]["image"], swatches[0]);
+                assert_eq!(changed["87"]["inputs"]["image"], swatches[1]);
+            } else {
+                assert_eq!(changed["76"]["inputs"]["image"], swatches[0]);
+                assert_eq!(changed["82"]["inputs"]["image"], swatches[1]);
+            }
+        }
+        pair.use_style_swatches = true;
+        pair.secondary_style_reference_id = None;
+        assert!(validate_options(&pair).is_err());
+    }
+
+    #[test]
+    fn multiple_style_slots_keep_content_face_and_transform_order() {
+        let first = Uuid::new_v4().to_string();
+        let second = Uuid::new_v4().to_string();
+        let person = format!("gameart/{first}.png");
+        let place = format!("gameart/{second}.png");
+        let mut expression = identity_job();
+        expression.identity.as_mut().unwrap().mode = "expression".into();
+        expression.view = gameart_studio::CHARACTER_VIEWS[4].into();
+        for mut base_job in [job(), portrait(), rear(), identity_job(), expression] {
+            let content = format!("gameart/{}.png", base_job.reference_id.as_ref().unwrap());
+            for low in [false, true] {
+                base_job.low_memory = low;
+                let base = build(&base_job, Some(&content)).unwrap();
+                let paired = Job {
+                    project_style: true,
+                    style_reference_id: Some(first.clone()),
+                    secondary_style_reference_id: Some(second.clone()),
+                    ..base_job.clone()
+                };
+                let g = build_with_styles(&paired, Some(&content), Some(&person), Some(&place))
+                    .unwrap();
+                for node in ["76", "77", "78", "79", "80", "81", "75:80", "75:122"] {
+                    assert_eq!(g[node], base[node]);
+                }
+                assert_eq!(g["82"]["inputs"]["image"], person);
+                assert_eq!(g["87"]["inputs"]["image"], place);
+                for id in ["83", "88"] {
+                    assert_eq!(
+                        g[id]["inputs"]["megapixels"],
+                        if low { 0.0625 } else { 0.125 }
+                    );
+                }
+                for (first, second, branch) in [("85", "90", "positive"), ("86", "91", "negative")]
+                {
+                    assert_eq!(
+                        g[first]["inputs"]["conditioning"],
+                        base["75:63"]["inputs"][branch]
+                    );
+                    assert_eq!(g[second]["inputs"]["conditioning"], json!([first, 0]));
+                    assert_eq!(g[second]["inputs"]["latent"], json!(["89", 0]));
+                    assert_eq!(g["75:63"]["inputs"][branch], json!([second, 0]));
+                }
+                let mut broken = g.clone();
+                broken["87"]["inputs"]["image"] = json!(person);
+                assert!(!matches_reference(&broken, &paired));
+                assert!(
+                    build_with_styles(&paired, Some(&content), Some(&place), Some(&person))
+                        .is_err()
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn local_palette_correction_binds_the_recipe_but_preserves_the_server_prompt() {
+        let style = Uuid::new_v4().to_string();
+        let path = format!("gameart/{style}.png");
+        let mut j = Job {
+            reference_id: None,
+            project_style: true,
+            style_reference_id: Some(style.clone()),
+            ..job()
+        };
+        let server = build_with_style(&j, None, Some(&path)).unwrap();
+        let original = graph_hash_for_job(&j);
+        assert!(!has_composite(&j));
+        j.palette_strength = 50;
+        assert!(has_composite(&j));
+        assert!(!has_protected_regions(&j));
+        assert_eq!(server, build_with_style(&j, None, Some(&path)).unwrap());
+        let corrected = graph_hash_for_job(&j);
+        assert_ne!(original, corrected);
+        j.palette_strength = 100;
+        assert_ne!(corrected, graph_hash_for_job(&j));
+        j.palette_strength = 101;
+        assert!(build_with_style(&j, None, Some(&path)).is_err());
+        j.palette_strength = 100;
+        j.style_reference_id = None;
+        assert!(build(&j, None).is_err());
+        j.secondary_style_reference_id = Some(style.clone());
+        assert!(build_with_styles(&j, None, None, Some(&path)).is_err());
+        j.style_reference_id = Some(style);
+        assert!(build_with_styles(&j, None, Some(&path), Some(&path)).is_err());
+    }
+
+    #[test]
     fn style_is_last_without_replacing_crop_flip_face_or_content() {
         let id = Uuid::new_v4().to_string();
         let style = format!("gameart/{id}.png");
@@ -945,6 +1243,21 @@ mod tests {
             ..job()
         };
         check_job_nodes(&with_style, &info, "0.49.0").unwrap();
+        let two_styles = Job {
+            secondary_style_reference_id: Some(Uuid::new_v4().to_string()),
+            ..with_style.clone()
+        };
+        check_job_nodes(&two_styles, &info, "0.49.0").unwrap();
+        let mut constrained = info.clone();
+        constrained["ImageScaleToTotalPixels"]["input"]["required"]["megapixels"] =
+            json!(["FLOAT",{"min":0.2,"max":16.0}]);
+        check_job_nodes(&with_style, &constrained, "0.49.0").unwrap();
+        assert!(check_job_nodes(&two_styles, &constrained, "0.49.0").is_err());
+        let pair_only = Job {
+            reference_id: None,
+            ..two_styles
+        };
+        check_job_nodes(&pair_only, &constrained, "0.49.0").unwrap();
         let mut full_only = info.clone();
         full_only["ImageScaleToTotalPixels"]["input"]["required"]["megapixels"] =
             json!(["FLOAT", {"min":0.5,"max":16.0}]);

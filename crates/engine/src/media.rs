@@ -20,7 +20,7 @@ pub(super) fn decode(bytes: &[u8], job: &Job) -> Result<DynamicImage> {
     decode_size(bytes, (job.width, job.height))
 }
 
-fn decode_size(bytes: &[u8], size: (u32, u32)) -> Result<DynamicImage> {
+pub(super) fn decode_size(bytes: &[u8], size: (u32, u32)) -> Result<DynamicImage> {
     ensure!(
         bytes.len() as u64 <= MAX_PNG && bytes.get(0..8) == Some(b"\x89PNG\r\n\x1a\n"),
         "PNG 파일 형식 오류"
@@ -49,6 +49,12 @@ fn read_png(path: PathBuf) -> Result<Vec<u8>> {
 }
 
 pub(crate) fn save(studio: &Studio, pid: &str, job: &Job, bytes: &[u8]) -> Result<String> {
+    // Correct the generated layer first. Protected source pixels (face, outfit
+    // exterior and equipment) must survive the final composite unchanged.
+    let corrected = (job.palette_strength > 0)
+        .then(|| crate::apply_project_palette(studio, pid, job, bytes))
+        .transpose()?;
+    let bytes = corrected.as_deref().unwrap_or(bytes);
     let generated = decode_size(bytes, crate::graph::server_size(job))?;
     let composite = composite::png(studio, pid, job, generated)?;
     let bytes = composite.as_deref().unwrap_or(bytes);
@@ -184,7 +190,12 @@ pub fn export_png(
         .as_deref()
         .map(|rid| crate::reference::checked(studio, pid, rid).map(|(source, _)| source))
         .transpose()?;
-    let log = json!({"purpose":"internal_preview","job":job,"reference":reference,"styleReference":style_reference,"reviewHistory":reviews,
+    let secondary = job
+        .secondary_style_reference_id
+        .as_deref()
+        .map(|rid| crate::reference::checked(studio, pid, rid).map(|(source, _)| source))
+        .transpose()?;
+    let log = json!({"purpose":"internal_preview","job":job,"reference":reference,"styleReference":style_reference,"secondaryStyleReference":secondary,"reviewHistory":reviews,
         "actor":proof.actor,"evidence":proof.evidence,"checkedWeights":WEIGHTS.iter().map(|w|
             json!({"name":w.name,"sha256":w.sha})).collect::<Vec<_>>(),
         "file":filename,"outputSha256":hash(&clean)});

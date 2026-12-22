@@ -1,0 +1,93 @@
+name: GPU 호환성
+description: GPU 또는 CPU의 인식, 환경 점검, 실제 생성 성공과 실패, 메모리 부족 및 복구 결과를 공유해 주세요.
+title: "[호환성] "
+body:
+  - type: markdown
+    attributes:
+      value: |
+        확인한 범위만 알려 주세요. 제보를 위한 모델 다운로드, 실제 생성, 오류 재현은 필요하지 않습니다.
+        **환경 점검**에 표시된 항목을 직접 옮기고 모르는 값은 `미확인`으로 적어 주세요.
+        전체 화면이나 로그에는 개인 경로와 작업 내용이 포함될 수 있습니다.
+        작성 예시는 저장소의 `docs/gpu-compatibility.md`에 있습니다. 보안 문제는 `SECURITY.md`를 먼저 확인하세요.
+  - type: input
+    id: version
+    attributes:
+      label: 앱 버전 또는 공개 커밋과 운영체제
+      placeholder: "GameArt Studio 0.5.5 · Windows 11 x64"
+    validations:
+      required: true
+  - type: input
+    id: device
+    attributes:
+      label: 주 장치, 드라이버, 메모리 용량
+      description: 여러 장치가 있으면 서버가 선택한 주 장치를 적어 주세요. CPU만 사용한 경우에는 RAM 용량을 알려 주세요.
+      placeholder: "RTX 5070 Ti 16GB · 드라이버 621.47 · RAM 미확인"
+    validations:
+      required: true
+  - type: dropdown
+    id: backend
+    attributes:
+      label: 서버에서 확인한 연산 환경
+      options:
+        - NVIDIA CUDA
+        - AMD ROCm
+        - Intel XPU
+        - CPU
+        - 기타
+        - 서버 없음 또는 미확인
+    validations:
+      required: true
+  - type: input
+    id: server
+    attributes:
+      label: 서버 버전과 메모리 옵션
+      description: 공유·전용 여부와 ComfyUI·PyTorch 버전, 확인한 메모리 옵션만 적어 주세요. 전체 실행 명령과 서버 주소는 제외하세요.
+      placeholder: "기존 서버 · ComfyUI 0.49.0 · PyTorch 2.14.1+cu130 · 옵션 미확인"
+  - type: dropdown
+    id: profile
+    attributes:
+      label: 앱에서 사용한 메모리 모드
+      description: 서버 시작 옵션과 별도로 작업에 적용한 모드를 선택하세요.
+      options:
+        - 표준
+        - 저메모리
+        - 두 모드 비교
+        - 미선택 또는 미확인
+    validations:
+      required: true
+  - type: dropdown
+    id: result
+    attributes:
+      label: 확인한 결과
+      options:
+        - 설치 또는 장치 인식 단계에서 중단
+        - 환경 점검만 진행
+        - 시뮬레이션만 진행
+        - 실제 생성 성공
+        - 실제 생성 실패 또는 완료 미확인
+        - 조건별 결과가 다름
+    validations:
+      required: true
+  - type: textarea
+    id: observations
+    attributes:
+      label: 확인한 조건과 결과
+      description: 준비 상태만 확인했다면 해당 항목을 적어 주세요. 실제 생성 결과가 있다면 작업 방식, 해상도, 성공 횟수와 시도 횟수를 조건별로 한 줄씩 적어 주세요.
+      placeholder: |
+        환경 점검 — 모델 3개 확인, 문구 생성 준비됨, 저메모리 편집 준비됨
+        저메모리 — 내장 호수 참조 편집 768×512, 1회 중 1회 저장 성공
+    validations:
+      required: true
+  - type: textarea
+    id: recovery
+    attributes:
+      label: 오류 코드와 시도한 복구
+      description: 오류가 발생한 단계, 대기열 정지 여부, 변경한 조건과 결과를 적어 주세요. 아직 시도한 조치가 없다면 그렇게 적어 주세요.
+      placeholder: "GPU_OOM · OOM_SAMPLE · 대기열 자동 정지 · 축소 시험 미실시"
+  - type: checkboxes
+    id: privacy
+    attributes:
+      label: 공개 전 확인
+      options:
+        - label: 인증 정보, 개인 이름과 경로, 작업 번호, 프롬프트, 사진, 프로젝트 자료와 전체 로그를 제외했습니다.
+          required: true

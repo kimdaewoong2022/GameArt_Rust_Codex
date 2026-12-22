@@ -1,4 +1,6 @@
 //! Generate isolated, reproducible front views for automatic equipment tests.
+#[path = "support/server_args.rs"]
+mod server_args;
 mod support;
 use anyhow::{Result, ensure};
 use gameart_engine::Engine;
@@ -90,7 +92,9 @@ const CASES: [(&str, &str, &str); 16] = [
     ),
 ];
 fn main() -> Result<()> {
-    let requested: Vec<_> = std::env::args().skip(1).collect();
+    let mut args = std::env::args().skip(1);
+    let target = server_args::parse(&mut args)?;
+    let requested: Vec<_> = args.collect();
     ensure!(
         requested
             .iter()
@@ -103,7 +107,7 @@ fn main() -> Result<()> {
     std::fs::create_dir_all(&path)?;
     println!("{}", path.display());
     let engine = Engine::open(&path)?;
-    ensure!(engine.diagnose(engine.settings())?.ready);
+    ensure!(engine.diagnose(target)?.ready);
     let db = &engine.studio;
     for (name, seed, description) in CASES {
         if !requested.is_empty() && !requested.iter().any(|s| s == name) {

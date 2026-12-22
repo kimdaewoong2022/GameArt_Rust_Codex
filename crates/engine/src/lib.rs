@@ -10,8 +10,11 @@ mod ideas;
 pub mod identity;
 pub use ideas::{IdeaField, IdeaRequest, PromptIdea};
 mod media;
+mod palette;
 mod planning;
 mod reference;
+mod settings_store;
+pub mod swatches;
 mod trials;
 mod wardrobe;
 pub use trials::TrialRecord;
@@ -25,12 +28,14 @@ use comfy::{Local, Run};
 use diagnostics::Verified;
 pub use diagnostics::{Diagnosis, ServerBackend, Settings};
 use gameart_studio::{Batch, Job, Output, Studio};
-pub use graph::{edit_graph_hash, graph_hash, graph_hash_for_job, low_memory_edit_graph_hash};
+pub use graph::{
+    edit_graph_hash, graph_hash, graph_hash_for_job, low_memory_edit_graph_hash, swatch_upload_id,
+};
 pub use media::{Proof, export_png, image_data};
+pub use palette::apply_project_palette;
 pub use reference::{import_reference, reference_image};
 use std::{
     fs::{self, File},
-    io::Write,
     path::{Path, PathBuf},
     sync::Mutex,
     thread,
@@ -50,18 +55,15 @@ impl Engine {
         local_path(base)?;
         fs::create_dir_all(base)?;
         let studio = Studio::open(&base.join("projects"))?;
-        let path = base.join("settings.json");
-        local_path(&path)?;
-        let settings = if path.try_exists()? {
-            serde_json::from_reader(File::open(path)?)?
-        } else {
-            Settings::default()
-        };
+        let loaded = settings_store::load(base);
+        let recovery_required = loaded.is_err();
+        let settings = loaded.unwrap_or_default();
         Ok(Self {
             studio,
             base: base.to_owned(),
             verified: Mutex::new(Verified {
                 settings,
+                recovery_required,
                 ..Default::default()
             }),
             inspection: Mutex::new(()),
@@ -70,6 +72,15 @@ impl Engine {
 
     pub fn settings(&self) -> Settings {
         self.verified.lock().unwrap().settings.clone()
+    }
+
+    fn connection_settings(&self) -> Result<Settings> {
+        let current = self.verified.lock().unwrap();
+        ensure!(
+            !current.recovery_required,
+            "SETTINGS_INVALID · 환경 점검에서 연결 설정을 복구하세요."
+        );
+        Ok(current.settings.clone())
     }
 
     pub fn diagnose(&self, settings: Settings) -> Result<Diagnosis> {
@@ -87,15 +98,25 @@ impl Engine {
             state.low_memory_edit_ready = false;
             state.clone()
         };
+        if previous.recovery_required && !save_defaults {
+            let mut report = settings_store::recovery_report(previous.settings);
+            self.attach_history(&mut report);
+            return Ok(report);
+        }
         let (mut report, current) = diagnostics::inspect(&self.base, settings, &previous)?;
         self.attach_history(&mut report);
-        if previous.settings != report.settings
-            || (save_defaults && !self.base.join("settings.json").try_exists()?)
+        let should_write = previous.recovery_required
+            || previous.settings != report.settings
+            || (save_defaults && !self.base.join("settings.json").try_exists()?);
+        if should_write
+            && let Some(backup) =
+                settings_store::save(&self.base, &report.settings, previous.recovery_required)?
         {
-            let mut file = tempfile::NamedTempFile::new_in(&self.base)?;
-            file.write_all(&serde_json::to_vec_pretty(&report.settings)?)?;
-            file.as_file().sync_all()?;
-            file.persist(self.base.join("settings.json"))?;
+            report.checks.push(diagnostics::Check {
+                name: "설정 복구 완료".into(),
+                status: "ok",
+                detail: format!("기존 설정을 앱 데이터 폴더의 {backup} 파일에 보관했습니다."),
+            });
         }
         *self.verified.lock().unwrap() = current;
         Ok(report)
@@ -108,16 +129,19 @@ impl Engine {
         {
             batch.reference_id = self.studio.job(pid, jid)?.reference_id;
         }
-        let style_reference = if batch.project_style {
-            self.studio.style_at(pid, batch.version)?.style_reference_id
+        let style = if batch.project_style {
+            Some(self.studio.style_at(pid, batch.version)?)
         } else {
             None
         };
         self.check_submission(
             pid,
             &batch.mode,
-            batch.reference_id.as_deref(),
-            style_reference.as_deref(),
+            batch
+                .reference_id
+                .as_deref()
+                .into_iter()
+                .chain(style.iter().flat_map(|s| s.style_reference_ids())),
             batch.low_memory,
         )?;
         self.studio.enqueue_batch(pid, batch)?;
@@ -127,13 +151,7 @@ impl Engine {
     /// The caller must approve the exact smaller dimensions. The original attempt stays failed.
     pub fn reduced_job(&self, pid: &str, jid: &str, width: u32, height: u32) -> Result<Job> {
         let job = self.studio.job(pid, jid)?;
-        self.check_submission(
-            pid,
-            &job.mode,
-            job.reference_id.as_deref(),
-            job.style_reference_id.as_deref(),
-            job.low_memory,
-        )?;
+        self.check_submission(pid, &job.mode, job.reference_ids(), job.low_memory)?;
         Ok(self.studio.reduced_job(pid, jid, width, height)?)
     }
 
@@ -159,8 +177,7 @@ impl Engine {
         self.check_submission(
             pid,
             "real",
-            Some(rid),
-            style.style_reference_id.as_deref(),
+            std::iter::once(rid).chain(style.style_reference_ids()),
             low_memory,
         )?;
         let batches =
@@ -169,14 +186,14 @@ impl Engine {
         Ok(())
     }
 
-    fn check_submission(
+    fn check_submission<'a>(
         &self,
         pid: &str,
         mode: &str,
-        reference_id: Option<&str>,
-        style_reference_id: Option<&str>,
+        references: impl Iterator<Item = &'a str>,
         low_memory: bool,
     ) -> Result<()> {
+        let mut references = references.peekable();
         if mode == "real" {
             let verified = self.verified.lock().unwrap();
             ensure!(
@@ -184,13 +201,16 @@ impl Engine {
                 "MODEL_MISSING · 모델과 로컬 서버를 진단한 뒤 다시 시도하세요."
             );
             ensure!(
-                verified.supports(reference_id.or(style_reference_id).is_some(), low_memory),
+                verified.supports(references.peek().is_some(), low_memory),
                 "GRAPH_INCOMPATIBLE · 선택한 생성 방식의 환경 점검 결과를 확인하세요."
             );
             diagnostics::space(fs2::available_space(&self.base)?)?;
         }
-        for rid in reference_id.into_iter().chain(style_reference_id) {
-            reference::checked(&self.studio, pid, rid)?;
+        let mut seen = std::collections::HashSet::new();
+        for rid in references {
+            if seen.insert(rid) {
+                reference::checked(&self.studio, pid, rid)?;
+            }
         }
         Ok(())
     }

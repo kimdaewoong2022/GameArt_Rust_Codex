@@ -341,7 +341,7 @@ impl Engine {
     pub fn idea_models(&self) -> Result<Vec<String>> {
         let mut ids = self.lm_models()?;
         ids.retain(|id| id != gpu::OPTION && !id.starts_with(gpu::INSTANCE_PREFIX));
-        let settings = self.settings();
+        let settings = self.connection_settings()?;
         if gpu::supported(&settings) {
             ids.insert(0, gpu::OPTION.into());
         }
@@ -364,7 +364,7 @@ impl Engine {
         let _gpu = self
             .gpu_lock()?
             .context("생성 중입니다. 완료 후 다시 시도하세요.")?;
-        let settings = self.settings();
+        let settings = self.connection_settings()?;
         let client = Local::new(settings.lm_port)?;
         // Keep the cross-process lock until the temporary model is released,
         // including validation failures and the optional second generation.
@@ -483,6 +483,9 @@ mod tests {
         let mut style = style();
         style.palette.clear();
         style.style_reference_id = Some("private-reference-id".into());
+        style.secondary_style_reference_id = Some("private-background-id".into());
+        style.palette_strength = 78;
+        style.use_style_swatches = true;
         let mut input = request();
         input.reserve_style(&style);
         let fields = input.fields().unwrap();
@@ -495,6 +498,9 @@ mod tests {
             &style,
             |payload| {
                 assert!(!payload.to_string().contains("private-reference-id"));
+                assert!(!payload.to_string().contains("private-background-id"));
+                assert!(!payload.to_string().contains("paletteStrength"));
+                assert!(!payload.to_string().contains("useStyleSwatches"));
                 let content = payload["messages"][1]["content"].as_str().unwrap();
                 let data: Value = serde_json::from_str(content.lines().next().unwrap()).unwrap();
                 assert_eq!(data["style"]["imageReference"], true);

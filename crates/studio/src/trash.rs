@@ -35,7 +35,8 @@ impl Studio {
         if tx
             .prepare(
                 "SELECT 1 FROM reference_origins o JOIN style_revisions s
-             ON json_extract(s.input_json,'$.style.styleReferenceId')=o.reference_id
+             ON o.reference_id IN (json_extract(s.input_json,'$.style.styleReferenceId'),
+                                   json_extract(s.input_json,'$.style.secondaryStyleReferenceId'))
              WHERE o.parent_job_id=?1",
             )?
             .exists([jid])?

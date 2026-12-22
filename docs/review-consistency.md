@@ -35,22 +35,36 @@ RTX 5070 Ti, ComfyUI 0.49.0, `flux-2-klein-4b.safetensors`에서 0.2.0(`e07191b`
 
 ## 재현
 
-[로컬 환경](runtime.md)을 준비하고 저장소 루트에서 전용 ComfyUI를 실행한 상태로 아래 명령을 사용한다. 생성할 때마다 `.local/consistency` 아래에 별도 프로젝트를 만든다. 출력한 `originals` 경로에서 PNG를 열 수 있다. 앱의 업무 프로젝트와 납품 승인에는 영향을 주지 않는다.
+[로컬 환경](runtime.md)을 준비하고 저장소 루트의 PowerShell에서 시험을 선택한다. **생성 명령은 지정한 로컬 ComfyUI에 실제 작업을 제출**하며 입력·결과와 이력이 남을 수 있다. 앱의 저장 설정은 사용하지 않는다. 포트와 `models` 폴더 절대 경로를 확인한다. 아래 경로는 전용 서버 기준이다. 실행마다 `.local/consistency`에 별도 프로젝트를 만들며 출력한 `originals` 경로에서 PNG를 열 수 있다.
 
 ~~~powershell
-cargo run --locked --offline --release -p gameart-engine --example consistency -- --verify
-cargo run --locked --offline --release -p gameart-engine --example consistency -- --rear-check
+$port = Read-Host "ComfyUI 포트 번호"
+$models = "$PWD\.runtime\ComfyUI\models"
 ~~~
 
-이전 버전은 아래처럼 별도 폴더에 추출한 이전 엔진에서 실행한다. `--legacy-input`은 새 설정값을 전송하지 않는 옵션이다. 이전 버전의 프롬프트 처리와 비교하려면 이전 엔진을 사용해야 한다.
+기준본 1장, 3면도 3장, 표정 3장으로 **총 7장**을 생성하고 참조 연결을 확인한다.
+
+~~~powershell
+cargo run --locked --offline --release -p gameart-engine --example consistency -- --verify --server $port --models $models
+~~~
+
+기준본 1장과 후면 3장으로 **총 4장**만 따로 시험할 때 사용한다.
+
+~~~powershell
+cargo run --locked --offline --release -p gameart-engine --example consistency -- --rear-check --server $port --models $models
+~~~
+
+0.2.0과 비교할 때만 아래 절차로 **추가 7장**을 생성한다. 이전 엔진을 별도 폴더에 추출하고 현재 예제와 서버 인자 처리 코드를 복사한다. `--legacy-input`은 후면 반전과 표정 자르기를 생략한다. 과거의 프롬프트 처리는 이전 엔진에서 재현한다.
 
 ~~~powershell
 $qa = Join-Path '.local' ([guid]::NewGuid().ToString())
 New-Item -ItemType Directory -Path $qa
 git archive --format=zip --output="$qa/old.zip" e07191b
 Expand-Archive -LiteralPath "$qa/old.zip" -DestinationPath "$qa/old"
+New-Item -ItemType Directory -Path "$qa/old/crates/engine/examples/support"
+Copy-Item -LiteralPath crates/engine/examples/support/mod.rs, crates/engine/examples/support/server_args.rs -Destination "$qa/old/crates/engine/examples/support/"
 Copy-Item crates/engine/examples/consistency.rs "$qa/old/crates/engine/examples/consistency.rs"
-cargo run --locked --offline --release --manifest-path "$qa/old/Cargo.toml" -p gameart-engine --example consistency -- --legacy-input
+cargo run --locked --offline --release --manifest-path "$qa/old/Cargo.toml" -p gameart-engine --example consistency -- --legacy-input --server $port --models $models
 ~~~
 
 실루엣을 재려면 아래 경로를 생성 시 출력된 폴더로 바꾼다. 각 파일의 이름은 생성 로그의 작업 ID다.

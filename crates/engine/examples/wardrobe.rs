@@ -1,4 +1,6 @@
 //! Opt-in multiple-character comparison. Only generates in an isolated QA project.
+#[path = "support/server_args.rs"]
+mod server_args;
 mod support;
 use anyhow::{Context, Result, ensure};
 use gameart_engine::Engine;
@@ -272,8 +274,27 @@ fn compare(
 fn main() -> Result<()> {
     let mut args = std::env::args().skip(1);
     let mode = args.next().context("mode required")?;
+    ensure!(matches!(
+        mode.as_str(),
+        "--create" | "--verify" | "--legacy"
+    ));
+    let target = server_args::parse(&mut args)?;
     let key = args.next().context("QA run name required")?;
     ensure!(!key.is_empty() && key.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-'));
+    let select = args.next();
+    let subset = args.next();
+    ensure!(
+        args.next().is_none()
+            && (mode != "--create" || select.is_none())
+            && select
+                .as_deref()
+                .is_none_or(|name| name == "all" || CASES.iter().any(|case| case.0 == name))
+            && matches!(
+                subset.as_deref(),
+                None | Some("front" | "side" | "back" | "angles" | "faces")
+            ),
+        "시험 이름 뒤의 캐릭터와 시점을 확인하세요."
+    );
     let path = std::env::current_dir()?.join(".local/wardrobe").join(key);
     if mode == "--create" {
         fs::create_dir_all(".local/wardrobe")?;
@@ -281,7 +302,7 @@ fn main() -> Result<()> {
     }
     ensure!(path.is_dir());
     let engine = Engine::open(&path)?;
-    let report = engine.diagnose(engine.settings())?;
+    let report = engine.diagnose(target)?;
     ensure!(
         report.ready && report.edit_ready,
         "generation and edit server required"
@@ -289,7 +310,5 @@ fn main() -> Result<()> {
     if mode == "--create" {
         return create(&engine);
     }
-    let select = args.next();
-    let subset = args.next();
     compare(&engine, &path, &mode, select.as_deref(), subset.as_deref())
 }

@@ -11,7 +11,7 @@ import { expressionViews, isPortraitView, isTrashed, rearView, updateReference }
 import { PortraitFrame } from "./PortraitFrame";
 import { RearPatches } from "./RearPatches";
 import { buildBatch, editSamples, kinds, memoryDraft, presetsFor, randomSeed, samples, stylePrompt, variantName, variants, type Draft } from "./plan";
-import { ReferencePicker } from "./ReferencePicker";
+import { ReferencePicker, useReferences, useStyleImages } from "./ReferencePicker";
 import { useImage } from "./useImage";
 import { Planner } from "./Planner";
 import { PromptEditor } from "./prompt/PromptEditor";
@@ -104,10 +104,11 @@ export function Workshop({ project, jobs, draft, setDraft, switchKind, busy, rea
   const { revision, error: revisionError, retry } = useDraftRevision(project, draft.version);
   const style = draft.projectStyle ? revision?.style : undefined;
   const styleId = style?.styleReferenceId;
-  const styleImage = useImage(project.id, styleId, "reference");
+  const library = useReferences(project.id);
+  const styleImages = useStyleImages(project.id, style);
   const usesImage = referenceId || styleId;
   const ready = usesImage ? editReady : textReady;
-  const waitingForStyle = !!draft.projectStyle && (!revision || (!!styleId && !styleImage.src));
+  const waitingForStyle = !!draft.projectStyle && (!revision || !styleImages.ready);
   const fixed = styleId || (kind === "character" ? style?.technique : style?.lighting.trim());
   const editSample = fixed ? contentSamples[kind] : editSamples[kind];
   const instructions = styleId ? styledIdentitySamples : identitySamples;
@@ -146,8 +147,8 @@ export function Workshop({ project, jobs, draft, setDraft, switchKind, busy, rea
             <Icon />{kinds[value]}
           </button>)}
       </div>
-      <ReferencePicker projectId={project.id} selected={referenceId} image={reference} file={file} pick={pick}
-        applied={styleId ? { id: styleId, image: styleImage, version: draft.version } : undefined}
+      <ReferencePicker projectId={project.id} library={library} selected={referenceId} image={reference} file={file} pick={pick}
+        applied={styleId ? { style, images: styleImages, version: draft.version } : undefined}
         pinned={!!identity} loaded={img => { if (editingCharacter && referenceId) setBasis(identitySource(referenceId, img)); }}
         onSelect={ref => setDraft(updateReference(draft, parent, jobs.find(j => j.id === ref?.parentJobId), ref))} />
       {editingCharacter && <IdentityEditor key={`${referenceId}-${draft.version}-${draft.projectStyle}`} draft={draft} jobs={jobs} src={reference.src}
@@ -175,7 +176,8 @@ export function Workshop({ project, jobs, draft, setDraft, switchKind, busy, rea
           : summary || styleId ? <details className="project-style">
             <summary><Palette /><span>스타일 v{draft.version} 자동 적용 · {techniqueName(style?.technique) || (styleId ? "기준 화풍 이미지" : "프로젝트 설정")}</span><ChevronDown /></summary>
             {summary && <p>{summary}</p>}
-            <p>{styleId ? "실제 생성 시 기준 화풍 이미지를 함께 보냅니다. 이미지의 인물과 구도가 결과에 섞이는지 확인하세요."
+            <p>{style?.useStyleSwatches ? "두 기준 그림에서 추출한 조각을 참고합니다. 팔레트 보정을 켜면 두 원본의 색을 사용합니다."
+              : styleId ? "실제 생성 시 기준 화풍 이미지를 함께 보냅니다. 이미지의 인물과 구도가 결과에 섞이는지 확인하세요."
               : "본문에 적지 않아도 조합 미리보기와 생성 요청에 반영됩니다."}</p>
           </details> : <small>{draft.projectStyle ? `스타일 v${draft.version} · 프로젝트 설정에서 공통 화풍을 선택하세요.`
             : `스타일 v${draft.version} · 기존 작업의 수동 문구 유지`}</small>}

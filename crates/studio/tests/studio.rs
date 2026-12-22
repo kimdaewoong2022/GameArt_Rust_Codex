@@ -28,6 +28,9 @@ fn input() -> ProjectInput {
         aspect: "1:1".into(),
         style: Style {
             style_reference_id: None,
+            secondary_style_reference_id: None,
+            palette_strength: 0,
+            use_style_swatches: false,
             technique: String::new(),
             palette: "황동".into(),
             line: "가는 선".into(),
@@ -43,6 +46,44 @@ fn open() -> (TempDir, Studio, String) {
     let studio = Studio::open(&root.path().join("게임 아트 작업실")).unwrap();
     let pid = studio.create_project(input()).unwrap().id;
     (root, studio, pid)
+}
+
+#[test]
+fn unreadable_projects_are_isolated_without_touching_them_or_blocking_restore() {
+    let (root, studio, good) = open();
+    let backup = studio.backup_project(&good).unwrap();
+    let broken = studio.create_project(input()).unwrap().id;
+    let malformed = studio.create_project(input()).unwrap().id;
+    let damaged = studio.project_dir(&broken).unwrap().join("project.sqlite");
+    let invalid = studio
+        .project_dir(&malformed)
+        .unwrap()
+        .join("project.sqlite");
+    let base = root.path().join("게임 아트 작업실");
+    let missing = Uuid::new_v4().to_string();
+    drop(studio);
+    fs::create_dir(base.join(&missing)).unwrap();
+    let bad = b"damaged test project";
+    fs::write(&damaged, bad).unwrap();
+    rusqlite::Connection::open(&invalid)
+        .unwrap()
+        .execute("UPDATE style_revisions SET input_json='{}'", [])
+        .unwrap();
+    let studio = Studio::open(&base).unwrap();
+    assert_eq!(studio.projects().unwrap()[0].id, good);
+    assert_eq!(studio.unavailable_projects().len(), 3);
+    for id in [&broken, &missing, &malformed] {
+        assert!(studio.unavailable_projects().contains_key(id));
+        assert!(studio.snapshot(id).is_err());
+        assert!(studio.save_project(id, input()).is_err());
+    }
+    assert_eq!(fs::read(&damaged).unwrap(), bad);
+    assert!(!base.join(&missing).join("project.sqlite").exists());
+    let recovered = studio.restore_project(&backup.id).unwrap();
+    assert_ne!(recovered.id, good);
+    assert_eq!(studio.projects().unwrap().len(), 2);
+    studio.enqueue_batch(&good, batch("simulation")).unwrap();
+    assert_eq!(claim(&studio, &good).mode, "simulation");
 }
 
 #[test]

@@ -9,15 +9,15 @@ use sha2::{Digest, Sha256};
 use std::{collections::HashSet, fmt::Write, fs, path::Path};
 
 #[path = "style_palette.rs"]
-mod palette;
+pub(super) mod palette;
 
 const ANCHOR: &str = "A still life study for a coastal adventure picture book. A deep navy enamel teapot and an ivory cup rest on a folded sea green linen cloth with a narrow coral stripe. Softly lit wooden tabletop against a simple pale plaster wall. A close view of just the objects and the quiet interplay of shadows. Full bleed square painting.";
 
-fn png(pid: &str, job: &Job) -> String {
+pub(super) fn png(pid: &str, job: &Job) -> String {
     format!("projects/{pid}/originals/{}.png", job.id)
 }
 
-fn check(root: &Path, pid: &str, job: &Job, seen: &mut HashSet<String>) -> Result<()> {
+pub(super) fn check(root: &Path, pid: &str, job: &Job, seen: &mut HashSet<String>) -> Result<()> {
     let output = job.output.as_ref().context("생성 기록 누락")?;
     let data = fs::read(root.join(png(pid, job)))?;
     ensure!(job.mode == "real" && job.state == "succeeded" && job.project_style);
@@ -36,7 +36,22 @@ pub(super) fn run(engine: &Engine, root: &Path, generate: bool) -> Result<()> {
     let p = &baseline.project;
     let pid = &p.id;
     let studio = &engine.studio;
-    let now = studio.snapshot(pid)?;
+    // Later comparisons append their own jobs to this same test project.
+    // A P1 report still covers the original v1/v2 slices only.
+    let p1_snapshot = || -> Result<Snapshot> {
+        let mut snapshot = studio.snapshot(pid)?;
+        if snapshot.project.version > 2 {
+            ensure!(snapshot.jobs.len() >= 25);
+            snapshot.jobs.truncate(25);
+            snapshot.project = studio
+                .style_history(pid)?
+                .into_iter()
+                .find(|p| p.version == 2)
+                .context("v2 누락")?;
+        }
+        Ok(snapshot)
+    };
+    let now = p1_snapshot()?;
     ensure!(
         generate || (now.jobs.len() == 25 && now.project.version == 2),
         "P1 시험을 완료한 후 보고서를 생성하세요."
@@ -71,7 +86,7 @@ pub(super) fn run(engine: &Engine, root: &Path, generate: bool) -> Result<()> {
             }),
         )?;
     }
-    let snapshot = studio.snapshot(pid)?;
+    let snapshot = p1_snapshot()?;
     let anchor = &snapshot.jobs[12];
     check(root, pid, anchor, &mut hashes)?;
     ensure!(anchor.version == 1 && anchor.base_prompt == ANCHOR && anchor.seed == "43161");
@@ -158,7 +173,7 @@ pub(super) fn run(engine: &Engine, root: &Path, generate: bool) -> Result<()> {
             png(pid, &candidate)
         );
     }
-    let results = studio.snapshot(pid)?;
+    let results = p1_snapshot()?;
     let jobs = &results.jobs[13..];
     ensure!(jobs.len() == 12 && hashes.len() == 25);
     fs::write(

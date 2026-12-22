@@ -41,6 +41,9 @@ fn main() -> Result<()> {
         aspect: "16:9".into(),
         style: Style {
             style_reference_id: None,
+            secondary_style_reference_id: None,
+            palette_strength: 0,
+            use_style_swatches: false,
             technique: "Hand-cut paper collage with translucent layers.".into(),
             palette: "청록색과 호박색".into(),
             line: "가는 선".into(),

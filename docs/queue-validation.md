@@ -63,10 +63,20 @@
 
 ## 재현
 
-첫 명령은 모의 서버만 사용한다. 뒤의 두 명령은 전용 로컬 서버와 검증된 가중치가 필요하며 각각 11건 생성과 1건 취소를 시도한다. 기본 실행과 자동 테스트에는 포함되지 않는다.
+모의 서버만 사용해 대기열과 이력 조회를 확인한다.
 
 ~~~powershell
 cargo test --locked -p gameart-engine --lib regression::monitoring -- --nocapture
-cargo run --locked --release -p gameart-engine --example benchmark -- (Join-Path (Get-Location) 'tmp/benchmark')
-cargo run --locked --release -p gameart-engine --example remote_cancel -- --dedicated-local
+~~~
+
+다음 두 시험은 다른 작업이 없는 전용 로컬 서버에서만 실행한다. 포트와 모델 폴더를 확인한다. 서버에 결과와 이력이 남을 수 있다. 벤치마크는 실제 생성 11건을 요청한다. 위 측정에서 수행한 모델 캐시 해제는 명령에 포함되지 않는다.
+
+~~~powershell
+cargo run --locked --release -p gameart-engine --example benchmark -- --server 8188 --models "$PWD\.runtime\ComfyUI\models" (Join-Path (Get-Location) 'tmp/benchmark')
+~~~
+
+취소 시험은 실제 작업 1건을 제출하고 취소를 시도한다.
+
+~~~powershell
+cargo run --locked --release -p gameart-engine --example remote_cancel -- --dedicated-local --server 8188 --models "$PWD\.runtime\ComfyUI\models"
 ~~~

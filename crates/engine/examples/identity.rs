@@ -1,5 +1,7 @@
 //! Real, isolated reference-edit regression. Run only on cleared test artwork.
-//! Arguments: [--baseline] [--low] [--region] [--seed=N] <front.png> <x> <y> <size> [...]
+//! Arguments: --server PORT --models DIR [--baseline] [--low] [--region] [--seed=N] <front.png> <x> <y> <size> [...]
+#[path = "support/server_args.rs"]
+mod server_args;
 use anyhow::{Context, Result, ensure};
 use base64::{Engine as _, engine::general_purpose::STANDARD};
 use gameart_engine::{Engine, graph_hash_for_job, identity, import_reference};
@@ -19,7 +21,9 @@ const KEEP: &str = "Keep the same character, proportions, hairstyle, outfit, equ
 const OUTFIT: &str = "Change only the clothing in the reference image. They wear a cropped windbreaker with oversized sleeves and tapered cargo pants. Preserve the character's identity, proportions and all other design details.";
 
 fn main() -> Result<()> {
-    let mut args: Vec<_> = std::env::args().skip(1).collect();
+    let mut inputs = std::env::args().skip(1);
+    let target = server_args::parse(&mut inputs)?;
+    let mut args: Vec<_> = inputs.collect();
     let baseline = args.iter().any(|s| s == "--baseline");
     let low = args.iter().any(|s| s == "--low");
     let region = args.iter().any(|s| s == "--region");
@@ -40,7 +44,7 @@ fn main() -> Result<()> {
         .join(Uuid::new_v4().to_string());
     let engine = Engine::open(&root)?;
     println!("QA {}", root.display());
-    let report = engine.diagnose(engine.settings())?;
+    let report = engine.diagnose(target)?;
     ensure!(
         if low {
             report.low_memory_edit_ready

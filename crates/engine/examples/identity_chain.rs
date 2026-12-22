@@ -1,5 +1,7 @@
 //! Isolated, opt-in regression for an approved outfit and poses with expressions.
 //! Each group of arguments is: reference.png face_x face_y face_size
+#[path = "support/server_args.rs"]
+mod server_args;
 mod support;
 
 use anyhow::{Context, Result, ensure};
@@ -187,7 +189,9 @@ impl Trial {
 }
 
 fn main() -> Result<()> {
-    let mut args = std::env::args().skip(1).collect::<Vec<_>>();
+    let mut inputs = std::env::args().skip(1);
+    let target = server_args::parse(&mut inputs)?;
+    let mut args = inputs.collect::<Vec<_>>();
     let low = args.iter().any(|s| s == "--low");
     let seed = args
         .iter()
@@ -206,7 +210,7 @@ fn main() -> Result<()> {
         .join(Uuid::new_v4().to_string());
     let engine = Engine::open(&folder)?;
     println!("QA {}", folder.display());
-    let report = engine.diagnose(engine.settings())?;
+    let report = engine.diagnose(target)?;
     ensure!(
         if low {
             report.low_memory_edit_ready

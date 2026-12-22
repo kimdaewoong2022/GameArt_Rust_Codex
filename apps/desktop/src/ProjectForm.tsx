@@ -1,9 +1,9 @@
 import { useState } from "react";
-import { ArrowRight, History, Layers3, Plus, Save, Settings2, X } from "lucide-react";
+import { ArrowRight, ArrowRightLeft, History, Layers3, Plus, Save, Settings2, X } from "lucide-react";
 import * as Dialog from "@radix-ui/react-dialog";
-import { api, type Project, type ProjectInput, type Style } from "./api";
-import { ReferencePicker, StyleReference, useReferences } from "./ReferencePicker";
-import { useImage } from "./useImage";
+import { api, type Kind, type Project, type ProjectInput, type Style } from "./api";
+import { ReferencePicker, StyleReferences, useReferences, useStyleImages } from "./ReferencePicker";
+import { type TextField } from "./plan";
 import { choices } from "./prompt/catalog";
 import { techniqueName } from "./prompt/compose";
 
@@ -11,7 +11,7 @@ export function Brand() {
   return <div className="brand"><span><Layers3 size={21} strokeWidth={2.35} /></span>GameArt <b>Studio</b></div>;
 }
 
-const fields: [keyof Style, string, string][] = [
+const fields: [TextField, string, string][] = [
   ["palette", "색상 팔레트", "예) moss green, pale gold, midnight blue"],
   ["line", "선 굵기", "예) fine outlines"],
   ["detail", "묘사 밀도", "예) simplified forms"],
@@ -19,10 +19,10 @@ const fields: [keyof Style, string, string][] = [
   ["exclusions", "제외 요소", "예) text, logos, watermarks"],
 ];
 
-function HistoryReference({ projectId, version, id }: { projectId: string; version: number; id: string }) {
+function HistoryReference({ projectId, version, style }: { projectId: string; version: number; style: Style }) {
   const { items } = useReferences(projectId);
-  const image = useImage(projectId, id, "reference");
-  return <StyleReference id={id} image={image} version={version} reference={items.find(r => r.id === id)} />;
+  const images = useStyleImages(projectId, style);
+  return <StyleReferences items={items} images={images} version={version} style={style} />;
 }
 
 export function StyleHistory({ projectId, version, copy }: {
@@ -51,7 +51,7 @@ export function StyleHistory({ projectId, version, copy }: {
           </select></label>}
         {item && <>
           <p>{[item.genre, item.aspect].filter(Boolean).join(" · ")}</p>
-          {item.style.styleReferenceId && <HistoryReference projectId={projectId} version={item.version} id={item.style.styleReferenceId} />}
+          {item.style.styleReferenceId && <HistoryReference projectId={projectId} version={item.version} style={item.style} />}
           <dl>
             <div><dt>공통 화풍</dt><dd>{techniqueName(item.style.technique) || "지정 안 함"}</dd></div>
             {fields.map(([key, name]) => <div key={key}><dt>{name}</dt><dd>{item.style[key] || "미입력"}</dd></div>)}
@@ -63,23 +63,65 @@ export function StyleHistory({ projectId, version, copy }: {
   </Dialog.Root>;
 }
 
-export function ProjectForm({ project, busy, onSave, onCancel, initialStyleId }: {
+export interface StyleSelection { id: string; role: Kind | "single" }
+
+function withSelection(style: Style, selection?: StyleSelection): Style {
+  if (!selection) return { ...style };
+  const pair = selection.role !== "single" && style.styleReferenceId;
+  if (!pair) return { ...style, styleReferenceId: selection.id };
+  // Keep an existing pair's saved input mode, even for versions that predate swatches.
+  return {
+    ...style,
+    styleReferenceId: selection.role === "character" ? selection.id : style.styleReferenceId,
+    secondaryStyleReferenceId: selection.role === "background" ? selection.id : style.secondaryStyleReferenceId ?? style.styleReferenceId,
+    useStyleSwatches: style.secondaryStyleReferenceId ? style.useStyleSwatches : true,
+  };
+}
+
+function PaletteCorrection({ strength = 0, change }: { strength?: number; change: (value?: number) => void }) {
+  return <section className="palette-control">
+    <div className="row">
+      <label className="flex">
+        <input id="palette-correction" type="checkbox" checked={strength > 0}
+          onChange={e => change(e.target.checked ? 60 : undefined)} />색상 팔레트 보정
+      </label>
+      {strength > 0 && <div className="flex">
+        <label htmlFor="palette-strength">강도</label>
+        <input id="palette-strength" type="range" min="1" max="100" value={strength}
+          aria-valuetext={`${strength}%`} onChange={e => change(e.target.valueAsNumber)} />
+        <output htmlFor="palette-strength">{strength}%</output>
+      </div>}
+    </div>
+    <p>생성 후 화풍 이미지 원본 전체에서 추출한 색으로 보정합니다. 밝기를 최대한 유지하고 합성 보호 영역은 그대로 둡니다.</p>
+  </section>;
+}
+
+export function ProjectForm({ project, busy, onSave, onCancel, initialStyle }: {
   project?: Project;
-  initialStyleId?: string;
+  initialStyle?: StyleSelection;
   busy: boolean;
   onSave: (input: ProjectInput) => void;
   onCancel?: () => void;
 }) {
   const [data, set] = useState<ProjectInput>(() => project
-    ? { name: project.name, genre: project.genre, aspect: project.aspect, style: {
-        ...project.style, ...(initialStyleId && { styleReferenceId: initialStyleId }),
-      } }
+    ? { name: project.name, genre: project.genre, aspect: project.aspect, style: withSelection(project.style, initialStyle) }
     : { name: "", genre: "", aspect: "16:9", style: { palette: "", line: "", detail: "", lighting: "", exclusions: "" } });
   const [custom, setCustom] = useState(() => isCustom(project?.style.technique));
   const [file, pick] = useState<File>();
-  const image = useImage(project?.id ?? "", data.style.styleReferenceId, "reference");
+  const [secondFile, pickSecond] = useState<File>();
+  const library = useReferences(project?.id);
+  const images = useStyleImages(project?.id ?? "", data.style);
+  const { styleReferenceId: first, secondaryStyleReferenceId: second } = data.style;
+  const firstHash = library.items.find(item => item.id === first)?.sha256;
+  const duplicate = !!second && (second === first || (!!firstHash && library.items.find(item => item.id === second)?.sha256 === firstHash));
+  const setStyle = (values: Partial<Style>) => set(current => ({ ...current, style: { ...current.style, ...values } }));
+  const clearFirst = () => setStyle({ styleReferenceId: second, secondaryStyleReferenceId: undefined, useStyleSwatches: undefined,
+    paletteStrength: second ? data.style.paletteStrength : undefined });
+  const selectSecond = (id?: string) => setStyle({
+    secondaryStyleReferenceId: id, useStyleSwatches: !id ? undefined : second ? data.style.useStyleSwatches : true,
+  });
   const technique = data.style.technique ?? "";
-  const valid = data.name.trim() && (!custom || technique.trim()) && !file && (!data.style.styleReferenceId || image.src);
+  const valid = data.name.trim() && (!custom || technique.trim()) && !file && !secondFile && images.ready && !duplicate;
   return <form className="project-form" onSubmit={e => {
     e.preventDefault();
     if (!busy && valid) onSave({ ...data, name: data.name.trim() });
@@ -103,8 +145,8 @@ export function ProjectForm({ project, busy, onSave, onCancel, initialStyleId }:
     <div className="style-title">
       <h3>아트 스타일 <small>선택 사항</small></h3>
       <p>저장한 항목을 새 캐릭터와 배경에 자동 적용합니다.</p>
-      {initialStyleId && initialStyleId === data.style.styleReferenceId &&
-        <p className="accent" role="status">채택한 그림을 아래 기준 화풍 이미지로 선택했습니다. 적용하려면 새 스타일 버전을 저장하세요.</p>}
+      {initialStyle && initialStyle.id === (initialStyle.role === "background" ? second : first) &&
+        <p className="accent" role="status">채택한 그림을 {initialStyle.role === "background" ? "배경" : second ? "캐릭터" : "기준"} 화풍 이미지로 선택했습니다. 적용하려면 새 스타일 버전을 저장하세요.</p>}
     </div>
     <div className="form-grid">
       <label>공통 화풍
@@ -129,8 +171,31 @@ export function ProjectForm({ project, busy, onSave, onCancel, initialStyleId }:
         </label>)}
     </div>
     {project ? <>
-      <ReferencePicker forStyle projectId={project.id} selected={data.style.styleReferenceId} image={image} file={file} pick={pick}
-        onSelect={ref => set({ ...data, style: { ...data.style, styleReferenceId: ref?.id } })} />
+      <div className="style-pickers">
+        <ReferencePicker forStyle="primary" projectId={project.id} library={library} selected={first} otherId={second}
+          image={images.primary} file={file} pick={pick} onSelect={ref => ref ? setStyle({ styleReferenceId: ref.id }) : clearFirst()} />
+        {first && <ReferencePicker forStyle="secondary" projectId={project.id} library={library} selected={second} otherId={first}
+          image={images.secondary} file={secondFile} pick={pickSecond} onSelect={ref => selectSecond(ref?.id)} />}
+      </div>
+      {duplicate && <p className="danger" role="alert">캐릭터와 배경 화풍에 서로 다른 그림을 골라 주세요.</p>}
+      {first && <>
+        <div className="row style-pair-note">
+          <p>{second ? "두 그림을 캐릭터와 배경에 함께 적용합니다. 한 장을 해제하면 남은 그림만 씁니다."
+            : "선택한 그림을 공통 기준으로 씁니다. 두 장을 쓸 때는 첫 칸에 캐릭터, 다음 칸에 배경을 넣으세요."}</p>
+          {second && !duplicate && <button type="button" className="text-link"
+            onClick={() => setStyle({ styleReferenceId: second, secondaryStyleReferenceId: first })}>
+            <ArrowRightLeft />역할 바꾸기
+          </button>}
+        </div>
+        {second && <section className="palette-control">
+          <label className="flex">
+            <input id="use-style-swatches" type="checkbox" checked={!!data.style.useStyleSwatches}
+              onChange={e => setStyle({ useStyleSwatches: e.target.checked })} />그림의 일부만 참조
+          </label>
+          <p>두 그림에서 작은 조각을 뽑아 포즈나 구도가 그대로 따라오는 현상을 줄입니다. 해제하면 그림 전체를 참고합니다.</p>
+        </section>}
+        <PaletteCorrection strength={data.style.paletteStrength} change={paletteStrength => setStyle({ paletteStrength })} />
+      </>}
       <p>저장하면 새 작업에 스타일 v{project.version + 1}을 적용합니다. 기존 작업과 확정 문구는 그대로 유지됩니다.</p>
     </> : <p>기준 화풍 이미지는 프로젝트를 만든 뒤 프로젝트 설정에서 추가할 수 있습니다.</p>}
     <footer className="flex">

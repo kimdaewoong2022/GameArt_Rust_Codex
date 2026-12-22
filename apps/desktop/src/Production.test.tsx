@@ -147,6 +147,13 @@ describe("queue controls", () => {
     fireEvent.click(button("취소 요청"));
     expect(api.cancel).toHaveBeenCalledWith(project.id, job.id);
   });
+  it("directs missing originals to local recovery and never offers server reconciliation", () => {
+    render(queue([{ ...job, state: "needs_review", error: "OUTPUT_MISSING · 원본 파일을 확인하세요." }]));
+    screen.getByText("원본 복구 필요");
+    screen.getByText(/originals\/approved\.png/);
+    expect(screen.queryByText("제출 여부 수동 판정")).toBeNull();
+    expect(screen.queryByText(/ComfyUI 이력에서/)).toBeNull();
+  });
   it.each(["GPU_OOM", "RAM_OOM"])("requests explicit reduction on %s without retrying unknown submissions", error => {
     vi.spyOn(api, "resolve").mockResolvedValue(snapshot);
     vi.spyOn(api, "reduce").mockResolvedValue(snapshot);

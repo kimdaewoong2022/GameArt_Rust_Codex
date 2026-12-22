@@ -1,4 +1,6 @@
 //! Opt-in reference test, isolated from the desktop. No delivery rights are granted.
+#[path = "support/server_args.rs"]
+mod server_args;
 mod support;
 use anyhow::{Context, Result, ensure};
 use gameart_engine::Engine;
@@ -37,8 +39,9 @@ fn measure(path: &std::path::Path) -> Result<()> {
 }
 
 fn main() -> Result<()> {
-    let mode = std::env::args()
-        .nth(1)
+    let mut args = std::env::args().skip(1);
+    let mode = args
+        .next()
         .context("--verify, --rear-check, --legacy-input 또는 --measure를 지정하세요.")?;
     if mode == "--measure" {
         let images = std::env::args_os().skip(2).collect::<Vec<_>>();
@@ -51,13 +54,15 @@ fn main() -> Result<()> {
         mode.as_str(),
         "--verify" | "--legacy-input" | "--rear-check"
     ));
+    let target = server_args::parse(&mut args)?;
+    ensure!(args.next().is_none(), "불필요한 인자가 있습니다.");
     let path = std::env::current_dir()?
         .join(".local/consistency")
         .join(Uuid::new_v4().to_string());
     fs::create_dir_all(&path)?;
     let engine = Engine::open(&path)?;
     let db = &engine.studio;
-    let report = engine.diagnose(engine.settings())?;
+    let report = engine.diagnose(target)?;
     ensure!(report.ready && report.edit_ready, "생성 및 편집 진단 실패");
     let pid=db.create_project(serde_json::from_value(json!({
         "name":"QA · character continuity","genre":"어드벤처","aspect":"16:9",
