@@ -363,6 +363,15 @@ fn clasp_loss_is_visible_even_if_pouch_geometry_matches() {
     let actual = detect(&lost, 0, 200).unwrap();
     assert!(belt.matches(Some(actual), false));
     assert!(!actual.gold_pair(&lost, 0, 200));
+    for (w, h) in [(832, 1216), (624, 912)] {
+        for (source, expected) in [(&original, true), (&lost, false)] {
+            let scaled =
+                image::imageops::resize(source, w, h, image::imageops::FilterType::Lanczos3);
+            let observed = belt.detect_output(&scaled, 0, h - 1, false).unwrap();
+            assert!(belt.matches(Some(observed), false));
+            assert_eq!(observed.gold_pair(&scaled, 0, h - 1), expected);
+        }
+    }
 }
 
 #[test]

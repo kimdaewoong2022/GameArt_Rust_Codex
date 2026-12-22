@@ -356,6 +356,123 @@ fn verify_recovery(transform: Option<fn(&mut Batch)>) {
 }
 
 #[test]
+fn style_upload_verifies_each_file_and_keeps_content_and_style_separate() {
+    for variant in ["style only", "content and style", "same file", "tampered"] {
+        let folder = tempfile::tempdir().unwrap();
+        let (engine, pid, mut batch) = project(folder.path());
+        let db = &engine.studio;
+        let register = |size| {
+            let data = fixture(DynamicImage::new_rgb8(size, size), ImageFormat::Png);
+            import_reference(db, &pid, "private.png", &data, true)
+                .unwrap()
+                .id
+        };
+        let style = register(32);
+        batch.reference_id = match variant {
+            "style only" => None,
+            "same file" => Some(style.clone()),
+            _ => Some(register(64)),
+        };
+        batch.version = db
+            .save_project(
+                &pid,
+                gameart_studio::ProjectInput {
+                    name: "등대지기".into(),
+                    genre: "어드벤처".into(),
+                    aspect: "1:1".into(),
+                    style: gameart_studio::Style {
+                        style_reference_id: Some(style.clone()),
+                        ..db.style_at(&pid, 1).unwrap()
+                    },
+                },
+            )
+            .unwrap()
+            .version;
+        batch.project_style = true;
+        db.enqueue_batch(&pid, batch).unwrap();
+        assert!(
+            db.claim_with_profiles(&pid, true, false, false)
+                .unwrap()
+                .is_none()
+        );
+        let job = db
+            .claim_with_profiles(&pid, false, true, false)
+            .unwrap()
+            .unwrap();
+        let content = job
+            .reference_id
+            .as_ref()
+            .map(|rid| reference::checked(db, &pid, rid).unwrap().1);
+        let listener = TcpListener::bind(("127.0.0.1", 0)).unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let client = Local::new(port).unwrap();
+        let mut unknown = false;
+        let run = Run::new(db, &pid, &job, port, false);
+        if variant == "tampered" {
+            fs::write(db.reference_path(&pid, &style).unwrap(), b"changed").unwrap();
+            drop(listener);
+            let err = client.submit(&run, content, &mut unknown).unwrap_err();
+            assert!(err.to_string().contains("HASH_MISMATCH"));
+            assert!(!unknown);
+            continue;
+        }
+        let files: Vec<_> = job
+            .reference_ids()
+            .map(|rid| {
+                (
+                    format!("{rid}.png"),
+                    reference::checked(db, &pid, rid).unwrap().1,
+                )
+            })
+            .collect();
+        assert_eq!(
+            files.len(),
+            if variant == "content and style" { 2 } else { 1 }
+        );
+        let expected = job.clone();
+        let server = thread::spawn(move || {
+            for (name, png) in files {
+                let socket = listener.accept().unwrap().0;
+                let (route, body) = raw_request(&socket);
+                assert!(route.starts_with("POST /upload/image "));
+                let text = String::from_utf8_lossy(&body);
+                assert!(text.contains(&format!("filename=\"{name}\"")));
+                assert!(!text.contains("private.png"));
+                assert!(body.windows(png.len()).any(|part| part == png));
+                reply(
+                    socket,
+                    json!({"name":name,"type":"input","subfolder":"gameart"}),
+                );
+            }
+            let socket = listener.accept().unwrap().0;
+            let (route, body) = request(&socket);
+            assert!(route.starts_with("POST /prompt "));
+            assert!(graph::matches_reference(&body["prompt"], &expected));
+            let node = if expected.reference_id.is_some() {
+                "82"
+            } else {
+                "76"
+            };
+            assert_eq!(
+                body["prompt"][node]["inputs"]["image"],
+                format!("gameart/{style}.png")
+            );
+            reply(
+                socket,
+                json!({"prompt_id":body["prompt_id"],"node_errors":{}}),
+            );
+        });
+        assert!(
+            client
+                .submit(&run, content, &mut unknown)
+                .unwrap()
+                .is_some()
+        );
+        server.join().unwrap();
+    }
+}
+
+#[test]
 fn upload_mismatch_never_falls_back_to_text_or_submits_a_prompt() {
     let folder = tempfile::tempdir().unwrap();
     let (engine, pid, mut job) = attempt(folder.path());
@@ -452,6 +569,33 @@ fn automatic_axe_and_belt_keep_both_locks_on_every_full_body_job() {
     let folder = tempfile::tempdir().unwrap();
     let (engine, pid, _) = project(folder.path());
     let db = &engine.studio;
+    let selected = db
+        .save_project(
+            &pid,
+            gameart_studio::ProjectInput {
+                name: "등대지기".into(),
+                genre: "어드벤처".into(),
+                aspect: "1:1".into(),
+                style: gameart_studio::Style {
+                    technique: "Gouache on paper.".into(),
+                    ..db.style_at(&pid, 1).unwrap()
+                },
+            },
+        )
+        .unwrap();
+    db.save_project(
+        &pid,
+        gameart_studio::ProjectInput {
+            name: selected.name,
+            genre: selected.genre,
+            aspect: selected.aspect,
+            style: gameart_studio::Style {
+                technique: "Pixel art.".into(),
+                ..selected.style
+            },
+        },
+    )
+    .unwrap();
     let im = image::RgbImage::from_fn(416, 608, |x, y| {
         if (118..159).contains(&x) && (290..347).contains(&y) {
             Rgb([190, 25, 35])
@@ -473,7 +617,7 @@ fn automatic_axe_and_belt_keep_both_locks_on_every_full_body_job() {
         true,
     )
     .unwrap();
-    let batches = automatic::plan(db, &pid, &src.id, 1, 15).unwrap();
+    let batches = automatic::plan(db, &pid, &src.id, selected.version, 15).unwrap();
     db.enqueue_character_set(&pid, batches).unwrap();
     let jobs = db.snapshot(&pid).unwrap().jobs;
     assert_eq!(jobs.len(), 6);
@@ -483,6 +627,148 @@ fn automatic_axe_and_belt_keep_both_locks_on_every_full_body_job() {
         assert_eq!(j.prompt.contains("behind the heel"), i == 1);
         assert_eq!(j.rear_patches.len(), usize::from(i == 2));
     }
+
+    // Angle-specific prompts split this plan into four batches. The profile must
+    // reach all of them and leave source-space geometry and per-view seeds alone.
+    let low = automatic::plan_with_memory(db, &pid, &src.id, selected.version, 15, true).unwrap();
+    assert_eq!(low.len(), 4);
+    db.enqueue_character_set(&pid, low).unwrap();
+    let both = db.snapshot(&pid).unwrap().jobs;
+    assert_eq!(both.len(), 12);
+    for job in &both {
+        assert!(job.project_style);
+        assert_eq!(job.version, selected.version);
+        assert!(!job.base_prompt.contains("Art style:"));
+        assert_eq!(
+            job.prompt.matches("Art style: Gouache on paper.").count(),
+            1
+        );
+        assert!(!job.prompt.contains("Pixel art"));
+        let path = format!("gameart/{}.png", src.id);
+        let graph = graph::build(job, Some(&path)).unwrap();
+        assert_eq!(graph["75:74"]["inputs"]["text"], job.prompt);
+    }
+    for (i, (standard, small)) in jobs.iter().zip(&both[6..]).enumerate() {
+        assert!(!standard.low_memory && small.low_memory);
+        assert_eq!(
+            (standard.width, standard.height),
+            if i < 3 { (832, 1216) } else { (1024, 1024) }
+        );
+        assert_eq!(
+            (small.width, small.height),
+            if i < 3 { (624, 912) } else { (768, 768) }
+        );
+        assert_eq!(small.view, standard.view);
+        assert_eq!(small.prompt, standard.prompt);
+        assert_eq!(small.seed, standard.seed);
+        assert_eq!(small.locks, standard.locks);
+        assert_eq!(small.rear_patches, standard.rear_patches);
+        assert_eq!(small.face_mask.is_some(), i >= 3);
+        assert_eq!(small.face_mask, standard.face_mask);
+        assert_eq!(small.portrait_crop, standard.portrait_crop);
+        assert_ne!(graph_hash_for_job(standard), graph_hash_for_job(small));
+        graph::validate_transform(small, src.width, src.height).unwrap();
+    }
+    // The rear patch cannot be used outside the original 3% aspect tolerance.
+    for rear in [&both[2], &both[8]] {
+        assert!(graph::validate_transform(rear, 400, 608).is_err());
+    }
+
+    // The same six transformations can share an independent style sample.
+    let image = fixture(DynamicImage::new_rgb8(32, 32), ImageFormat::Png);
+    let sample = import_reference(db, &pid, "sample.png", &image, true).unwrap();
+    let styled = db
+        .save_project(
+            &pid,
+            gameart_studio::ProjectInput {
+                name: "등대지기".into(),
+                genre: "어드벤처".into(),
+                aspect: "1:1".into(),
+                style: gameart_studio::Style {
+                    style_reference_id: Some(sample.id.clone()),
+                    ..db.style_at(&pid, selected.version).unwrap()
+                },
+            },
+        )
+        .unwrap();
+    let batches = automatic::plan(db, &pid, &src.id, styled.version, 15).unwrap();
+    db.enqueue_character_set(&pid, batches).unwrap();
+    let after = db.snapshot(&pid).unwrap().jobs;
+    assert_eq!(after.len(), 18);
+    for (job, original) in after[12..].iter().zip(&jobs) {
+        assert_eq!(job.style_reference_id.as_ref(), Some(&sample.id));
+        assert_eq!(job.reference_id, original.reference_id);
+        assert_eq!(job.face_mask, original.face_mask);
+        assert_eq!(job.rear_patches, original.rear_patches);
+        assert!(
+            !job.prompt
+                .contains("Preserve the original illustration style.")
+        );
+        assert!(job.prompt.contains("Image 2"));
+        let graph = graph::build_with_style(
+            job,
+            Some(&format!("gameart/{}.png", src.id)),
+            Some(&format!("gameart/{}.png", sample.id)),
+        )
+        .unwrap();
+        assert_eq!(graph["75:74"]["inputs"]["text"], job.prompt);
+    }
+}
+
+#[test]
+fn low_memory_portrait_still_recognizes_a_small_change_and_protects_the_background() {
+    let folder = tempfile::tempdir().unwrap();
+    let (engine, pid, mut batch) = project(folder.path());
+    let db = &engine.studio;
+    let paper = image::RgbImage::from_pixel(512, 512, Rgb([245; 3]));
+    let data = fixture(paper.into(), ImageFormat::Png);
+    batch.reference_id = Some(
+        import_reference(db, &pid, "face.png", &data, true)
+            .unwrap()
+            .id,
+    );
+    masked_portrait(&mut batch);
+    batch.width = 768;
+    batch.height = 768;
+    batch.low_memory = true;
+    db.enqueue_character_set(&pid, vec![batch]).unwrap();
+    let j = db.claim_next(&pid, true).unwrap().unwrap();
+    // 1104 pixels count as a change at 768², but would fail an unscaled 1500px test.
+    let output = image::RgbImage::from_fn(768, 768, |x, y| {
+        if ((265..311).contains(&x) && (372..396).contains(&y)) || x < 50 {
+            Rgb([35; 3])
+        } else {
+            Rgb([245; 3])
+        }
+    });
+    db.submitted(&pid, &j.id, &Uuid::new_v4().to_string(), 8188)
+        .unwrap();
+    db.saving(&pid, &j.id).unwrap();
+    let bytes = STANDARD
+        .decode(fixture(output.into(), ImageFormat::Png))
+        .unwrap();
+    let sha256 = media::save(db, &pid, &j, &bytes).unwrap();
+    db.succeed(
+        &pid,
+        &j.id,
+        Output {
+            width: j.width,
+            height: j.height,
+            sha256,
+            graph_hash: graph_hash_for_job(&j),
+            model_hash: WEIGHTS[0].sha.into(),
+            server_version: "0.49.0".into(),
+            elapsed_ms: 10,
+        },
+    )
+    .unwrap();
+    let pending = db.pending_check(&pid).unwrap().unwrap();
+    let saved = media::decode(&media::checked(db, &pid, &pending).unwrap(), &pending)
+        .unwrap()
+        .into_rgb8();
+    assert_eq!(saved.get_pixel(25, 384), &Rgb([245; 3]));
+    assert_eq!(saved.get_pixel(288, 384), &Rgb([35; 3]));
+    assert_eq!(automatic::assess(db, &pid, &pending).unwrap(), None);
 }
 
 #[test]

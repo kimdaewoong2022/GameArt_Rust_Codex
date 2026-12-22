@@ -88,39 +88,69 @@ export function useReferences(projectId: string) {
   return { items, setItems, error };
 }
 
-export function ReferencePicker({ projectId, selected, image, onSelect, file, pick }: {
+type PreviewImage = { src: string; error: string };
+
+export function StyleReference({ image, reference, id, version }: {
+  image: PreviewImage; reference?: Reference; id: string; version: number;
+}) {
+  return <div className="style-reference flex">
+    {image.src && <img src={image.src} alt="기준 화풍 이미지" />}
+    <div>
+      <strong>기준 화풍 이미지 · v{version}</strong>
+      {image.error ? <p className="danger" role="alert">{image.error}</p>
+        : !image.src ? <p role="status">기준 화풍 이미지 확인 중…</p>
+        : <p title={reference?.name}>{reference?.name ?? id.slice(0, 8)}</p>}
+    </div>
+  </div>;
+}
+
+export function ReferencePicker({ projectId, selected, image, onSelect, file, pick, loaded, pinned, forStyle, applied }: {
   projectId: string;
   selected?: string | null;
-  image: { src: string; error: string };
+  image: PreviewImage;
+  loaded?: (image: HTMLImageElement) => void;
+  pinned?: boolean;
+  forStyle?: boolean;
+  applied?: { id: string; image: PreviewImage; version: number };
   onSelect: (reference?: Reference) => void;
   file?: File;
   pick: (file?: File) => void;
 }) {
   const input = useRef<HTMLInputElement>(null);
   const { items, setItems, error } = useReferences(projectId);
+  const inputId = forStyle ? "style-reference" : "reference";
+  const label = forStyle ? "기준 화풍 이미지" : applied ? "편집 대상 참조 이미지" : "참조 이미지";
+  const clear = forStyle ? "기준 화풍 이미지 해제" : "참조 해제";
   return <section className="reference-picker">
+    {applied && <>
+      <StyleReference {...applied} reference={items.find(r => r.id === applied.id)} />
+      <p>캐릭터와 배경의 화풍에 함께 적용합니다. 아래에는 직접 편집할 인물이나 장소가 있을 때만 이미지를 선택하세요.</p>
+    </>}
     <div className="row">
-      <label htmlFor="reference">참조 이미지 <small>선택 사항</small></label>
-      <button className="text-link" onClick={() => input.current?.click()}>
-        <ImagePlus />{selected ? "다른 파일 선택" : "파일 선택"}
+      <label htmlFor={inputId}>{label} <small>선택 사항</small></label>
+      <button type="button" className="text-link" disabled={pinned} onClick={() => input.current?.click()}>
+        <ImagePlus />{forStyle ? selected ? "화풍 파일 변경" : "화풍 파일 선택" : selected ? "다른 파일 선택" : "파일 선택"}
       </button>
-      <input hidden id="reference" ref={input} type="file" accept={accepted} onChange={event => {
+      <input hidden id={inputId} ref={input} type="file" disabled={pinned} accept={accepted} onChange={event => {
         const chosen = event.target.files?.[0];
         event.target.value = "";
         if (chosen) pick(chosen);
       }} />
     </div>
     {items.length || selected ? <div className="flex reference-selection">
-      {image.src && <img alt="선택한 참조 이미지" src={image.src} />}
-      <select className="stretch" aria-label="프로젝트 참조 이미지" value={selected ?? ""}
+      {image.src && <img alt={forStyle ? "기준 화풍 이미지" : "선택한 참조 이미지"} src={image.src} onLoad={e => loaded?.(e.currentTarget)} />}
+      <select className="stretch" aria-label={forStyle ? "기준 화풍 이미지" : "프로젝트 참조 이미지"} value={selected ?? ""} disabled={pinned}
         onChange={e => onSelect(items.find(r => r.id === e.target.value))}>
-        <option value="">참조 없이 시작</option>
+        <option value="">{forStyle ? "화풍 이미지 사용 안 함" : applied ? "편집 대상 없음" : "참조 없이 시작"}</option>
         {selected && !items.some(r => r.id === selected) && <option value={selected}>참조 이미지 · {selected.slice(0, 8)}</option>}
         {items.map(r => <option key={r.id} value={r.id}>{r.name} · {r.width} × {r.height} · {r.sha256.slice(0, 8)}</option>)}
       </select>
-      {selected && <button className="icon" title="이번 작업에서 참조 해제" aria-label="참조 해제"
+      {selected && <button type="button" className="icon" disabled={pinned} title={clear} aria-label={clear}
         onClick={() => onSelect()}><X /></button>}
-    </div> : <p>PNG, JPEG, WebP 한 장을 선택해 편집할 수 있습니다. 최대 16 MiB</p>}
+    </div> : <p>PNG, JPEG, WebP 한 장 · 최대 16 MiB</p>}
+    {forStyle && (selected
+      ? <p>자동 편집기에서 화풍·팔레트·조명을 고정합니다. 그림 속 인물이나 구도도 따라올 수 있으니 결과를 비교하세요.</p>
+      : <p>선과 색감, 질감을 참고할 그림 한 장을 선택하세요. 이미지 검수에서 채택한 그림도 사용할 수 있습니다.</p>)}
     {selected && !image.error && !image.src && <p role="status">참조 이미지 확인 중…</p>}
     {(image.error || error) && <p className="danger" role="alert">{image.error || error}</p>}
     {file && <ImportDialog file={file} projectId={projectId} cancel={() => pick()} apply={reference => {

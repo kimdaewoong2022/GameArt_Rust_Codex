@@ -1,6 +1,9 @@
-import { invoke } from "@tauri-apps/api/core";
+import { Channel, invoke } from "@tauri-apps/api/core";
+import type { Field } from "./prompt/catalog";
 
 export interface Style {
+  technique?: string;
+  styleReferenceId?: string;
   palette: string;
   line: string;
   detail: string;
@@ -41,8 +44,18 @@ export interface RearPatch {
   w: number;
   h: number;
 }
+export interface PortraitCrop { x: number; y: number; size: number }
+export interface Identity {
+  mode: "pose" | "outfit" | "expression";
+  anchorId: string;
+  face: PortraitCrop;
+  regions?: RearPatch[];
+}
 export interface Batch {
-  portraitCrop?: { x: number; y: number; size: number } | null;
+  projectStyle?: boolean;
+  lowMemory?: boolean;
+  identity?: Identity;
+  portraitCrop?: PortraitCrop | null;
   faceMask?: FaceMask;
   mirrorRear?: boolean;
   rearPatches?: RearPatch[];
@@ -73,6 +86,8 @@ export interface TrendInput {
 }
 export interface Trend extends TrendInput { id: string; collectedAt: number }
 export interface Brief {
+  version?: number;
+  projectStyle?: boolean;
   modelId: string;
   brief: string;
   locked: string;
@@ -84,6 +99,22 @@ export interface Plan {
   promptEn: string;
   trendIds: string[];
   conflicts: string[];
+}
+export interface IdeaRequest {
+  count: number;
+  projectStyle?: boolean;
+  clearIdleCache?: boolean;
+  modelId: string;
+  kind: Kind;
+  version: number;
+  genre: string;
+  brief: string;
+  fixed: Record<string, string>;
+  avoid: string[];
+}
+export interface PromptIdea {
+  title: string;
+  fields: Partial<Record<Field, { label: string; text: string }>>;
 }
 export interface Combo {
   index: number;
@@ -102,6 +133,7 @@ interface Output {
   elapsedMs: number;
 }
 export interface Job extends Omit<Batch, "views" | "seeds" | "excluded"> {
+  styleReferenceId?: string;
   id: string;
   view: string;
   seed: string;
@@ -118,6 +150,8 @@ export interface Job extends Omit<Batch, "views" | "seeds" | "excluded"> {
   reducedFrom?: string | null;
   latestReviewStatus?: ReviewInput["status"] | null;
   quality?: string | null;
+  identityMatch?: PortraitCrop;
+  identityScore?: number;
   retryOf?: string | null;
   trashedAt?: number | null;
 }
@@ -125,19 +159,65 @@ export interface Snapshot {
   project: Project;
   paused: boolean;
   jobs: Job[];
+  reductionOffer?: { jobId: string; width: number; height: number; count: number } | null;
 }
 export interface Settings {
   modelDir: string;
   comfyPort: number;
   lmPort: number;
   dedicatedComfy?: boolean;
+  lowMemory?: boolean;
+  serverBackend?: "cuda" | "cpu" | "xpu";
+}
+interface GpuMemory {
+  name: string;
+  index: number | null;
+  vramTotal: number | null;
+  vramFree: number | null;
+}
+export interface Hardware {
+  os: string;
+  arch: string;
+  ramTotal: number | null;
+  ramFree: number | null;
+  nvidiaSmi: boolean;
+  gpus: (GpuMemory & { driver: string | null })[];
+  drives: { name: string; free: number | null; total: number | null }[];
+}
+export interface ServerStats {
+  version: string;
+  backend?: string;
+  memoryFlags?: string[];
+  pytorchVersion: string | null;
+  ramTotal: number | null;
+  ramFree: number | null;
+  cudaDevice: number | null;
+  devices: (GpuMemory & { kind: string })[];
+}
+export interface TrialRequest {
+  fingerprint: string;
+  width: number;
+  height: number;
+  edit: boolean;
+}
+export interface TrialRecord extends TrialRequest {
+  lowMemory?: boolean;
+  at: number;
+  elapsedMs: number;
+  success: boolean;
+  detail: string;
 }
 export interface Diagnosis {
   settings: Settings;
   checks: { name: string; status: "ok" | "warning" | "error"; detail: string }[];
   ready: boolean;
   editReady: boolean;
+  lowMemoryEditReady?: boolean;
   status: "READY" | "MODEL_ONLY" | "BLOCKED";
+  hardware?: Hardware;
+  server?: ServerStats | null;
+  fingerprint?: string;
+  trials?: TrialRecord[];
 }
 export interface ReviewInput {
   status: "approved" | "revision" | "rejected";
@@ -191,28 +271,36 @@ export const api = {
   save: (projectId: string, input: ProjectInput) => invoke<Project>("save_project", { projectId, input }),
   history: (projectId: string) => invoke<Project[]>("style_history", { projectId }),
   settings: () => invoke<Settings>("settings"),
-  diagnose: (settings: Settings) => invoke<Diagnosis>("diagnose", { settings }),
+  diagnose: (settings: Settings, saveDefaults = false) => invoke<Diagnosis>("diagnose", { settings, saveDefaults }),
+  trial: (request: TrialRequest) => invoke<Diagnosis>("generation_trial", { ...request }),
   snapshot: (projectId: string) => invoke<Snapshot>("snapshot", { projectId }),
   trends: (projectId: string) => invoke<Trend[]>("list_trends", { projectId }),
   addTrend: (projectId: string, input: TrendInput) => invoke<Trend[]>("add_trend", { projectId, input }),
-  models: () => invoke<string[]>("lm_models"),
-  plan: (projectId: string, input: Brief) => invoke<Plan>("plan_prompt", { projectId, ...input }),
+  models: (ideas?: boolean) => ideas ? invoke<string[]>("lm_models", { ideas: true }) : invoke<string[]>("lm_models"),
+  ideas: (projectId: string, input: IdeaRequest, onBatch: (batch: PromptIdea[]) => void) =>
+    invoke<PromptIdea[]>("prompt_ideas", { projectId, input, onBatch: new Channel<PromptIdea[]>(onBatch) }),
+  plan: (projectId: string, input: Brief) => invoke<Plan>("plan_prompt", { projectId, input }),
   references: (projectId: string) => invoke<Reference[]>("references", { projectId }),
   derive: (projectId: string, jobId: string) => invoke<Reference>("derive_reference", { projectId, jobId }),
+  deriveStyle: (projectId: string, jobId: string) => invoke<Reference>("derive_style_reference", { projectId, jobId }),
+  deriveExpression: (projectId: string, jobId: string) =>
+    invoke<Reference>("derive_expression_reference", { projectId, jobId }),
   importReference: (projectId: string, name: string, base64: string, rightsConfirmed: boolean) =>
     invoke<Reference>("import_reference", { projectId, name, base64, rightsConfirmed }),
   referenceImage: (projectId: string, referenceId: string) =>
     invoke<string>("reference_image", { projectId, referenceId }),
   preview: (projectId: string, batch: Batch) => invoke<Combo[]>("preview_batch", { projectId, batch }),
   enqueue: (projectId: string, batch: Batch) => invoke<Snapshot>("enqueue_batch", { projectId, batch }),
-  automatic: (projectId: string, referenceId: string, version: number, seed: string) =>
-    invoke<Snapshot>("automatic_character", { projectId, referenceId, version, seed }),
+  automatic: (projectId: string, referenceId: string, version: number, seed: string, lowMemory?: boolean) =>
+    invoke<Snapshot>("automatic_character", { projectId, referenceId, version, seed, lowMemory }),
   pause: (projectId: string, paused: boolean) => invoke<Snapshot>("pause_queue", { projectId, paused }),
   cancel: (projectId: string, jobId: string) => invoke<Snapshot>("cancel_job", { projectId, jobId }),
   resolve: (projectId: string, jobId: string, action: "retry_check" | "abandon", actor: string, reason: string) =>
     invoke<Snapshot>("resolve_job", { projectId, jobId, action, actor, reason }),
   reduce: (projectId: string, jobId: string, width: number, height: number) =>
     invoke<Snapshot>("reduced_job", { projectId, jobId, width, height }),
+  resolveReduction: (projectId: string, jobId: string, apply: boolean) =>
+    invoke<Snapshot>("resolve_reduction", { projectId, jobId, apply }),
   retry: (projectId: string, jobId: string) => invoke<Snapshot>("retry_job", { projectId, jobId }),
   image: (projectId: string, jobId: string) => invoke<string>("image_data", { projectId, jobId }),
   trash: (projectId: string, jobId: string) => invoke<Snapshot>("trash_asset", { projectId, jobId }),

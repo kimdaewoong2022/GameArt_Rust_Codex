@@ -1,4 +1,5 @@
 use std::{
+    collections::HashSet,
     fs,
     io::{self, Seek, Write},
     path::PathBuf,
@@ -8,7 +9,10 @@ use rusqlite::{Connection, OptionalExtension, Row, TransactionBehavior::Immediat
 use sha2::{Digest, Sha256};
 use tempfile::NamedTempFile;
 
-use crate::{Error, Reference, Result, Studio, check_file, check_id, dir, id, now};
+use crate::{
+    Error, Job, PortraitCrop, Reference, Result, Studio, check_file, check_id, dir, id, now,
+    queue::job,
+};
 
 pub const MAX_REFERENCE_PNG: u64 = 52 * 1024 * 1024;
 pub const MAX_REFERENCE_AXIS: u32 = 8192;
@@ -90,7 +94,7 @@ impl Studio {
         )
     }
 
-    pub fn derive_reference(&self, pid: &str, jid: &str) -> Result<Reference> {
+    fn approved_source(&self, pid: &str, jid: &str) -> Result<Job> {
         let j = self.job(pid, jid)?;
         if j.state != "succeeded"
             || j.trashed_at.is_some()
@@ -100,6 +104,89 @@ impl Studio {
                 "채택된 결과만 기준본으로 등록할 수 있습니다.",
             ));
         }
+        if let Some(identity) = &j.identity {
+            if !identity.valid_for(&j.view, j.reference_id.as_deref()) {
+                return Err(Error::State);
+            }
+            self.reference_path(pid, &identity.anchor_id)?;
+        }
+        Ok(j)
+    }
+
+    /// A style sample uses the exact reviewed pixels, even when the content
+    /// anchor for future poses would be an earlier approved output.
+    pub fn derive_style_reference(&self, pid: &str, jid: &str) -> Result<Reference> {
+        self.promote_output(pid, self.approved_source(pid, jid)?)
+    }
+
+    /// Outfits become durable full-body anchors. Neither a new pose nor
+    /// an expression on that pose should replace the approved wardrobe.
+    pub fn derive_reference(&self, pid: &str, jid: &str) -> Result<Reference> {
+        let j = self.approved_source(pid, jid)?;
+        if let Some(edit) = &j.identity
+            && edit.mode != "outfit"
+        {
+            let conn = self.connection(pid)?;
+            let source = confirmed(&conn, &edit.anchor_id)?;
+            if edit.mode == "expression"
+                && let Some(parent) = &source.parent_job_id
+                && let Some(pose) = job(&conn, parent)?.identity
+                && pose.mode == "pose"
+            {
+                self.checked_reference(&conn, pid, &pose.anchor_id)?;
+                return confirmed(&conn, &pose.anchor_id);
+            }
+            return Ok(source);
+        }
+        self.promote_output(pid, j)
+    }
+
+    /// Use this exact pose for a localized expression edit only. Other
+    /// identity edits must go through the stable wardrobe above.
+    pub fn derive_expression_reference(&self, pid: &str, jid: &str) -> Result<Reference> {
+        let j = self.approved_source(pid, jid)?;
+        if !j.identity.as_ref().is_some_and(|edit| edit.mode == "pose") {
+            return Err(Error::Invalid("채택한 포즈 변경 결과를 선택하세요."));
+        }
+        self.promote_output(pid, j)
+    }
+
+    /// Follow the immutable pixel lineage, not edits or review feedback.
+    /// Coordinates come from the first edit and always belong to its input.
+    /// A plain reference has no earlier face to compare against.
+    pub fn identity_origin(
+        &self,
+        pid: &str,
+        rid: &str,
+    ) -> Result<Option<(Reference, PortraitCrop)>> {
+        let conn = self.connection(pid)?;
+        self.checked_reference(&conn, pid, rid)?;
+        let mut source = confirmed(&conn, rid)?;
+        let mut face = None;
+        let mut seen = HashSet::new();
+        while let Some(parent) = &source.parent_job_id {
+            if !seen.insert(parent.clone()) {
+                return Err(Error::State);
+            }
+            let j = job(&conn, parent)?;
+            let Some(edit) = j.identity else { break };
+            if !edit.valid_for(&j.view, j.reference_id.as_deref()) {
+                return Err(Error::State);
+            }
+            source = confirmed(&conn, &edit.anchor_id)?;
+            if !edit.face.fits(source.width, source.height) {
+                return Err(Error::State);
+            }
+            face = Some(edit.face);
+        }
+        if face.is_some() {
+            self.checked_reference(&conn, pid, &source.id)?;
+        }
+        Ok(face.map(|crop| (source, crop)))
+    }
+
+    fn promote_output(&self, pid: &str, j: Job) -> Result<Reference> {
+        let jid = j.id.as_str();
         let output = j.output.ok_or(Error::State)?;
         let path = self.original_path(pid, jid)?;
         check_file(&path)?;

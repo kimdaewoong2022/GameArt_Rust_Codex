@@ -22,8 +22,18 @@ pub(super) fn png(
         original.dimensions() == (source.width, source.height),
         "기준본 해상도가 기록과 다릅니다."
     );
-    let generated = generated.into_rgb8();
-    let output = if let Some(mask) = job.face_mask {
+    let mut generated = generated.into_rgb8();
+    let output = if let Some(edit) = &job.identity {
+        if edit.mode == "expression" {
+            crate::identity::expression(&original, &generated, edit.face, job.width, job.height)?
+        } else {
+            // Align before limiting the edit so a protected exterior is always
+            // copied verbatim, including after a reduced-resolution retry.
+            crate::identity::preserve_head(&original, &mut generated, edit.face)?;
+            limit_outfit(&original, &mut generated, &edit.regions);
+            generated
+        }
+    } else if let Some(mask) = job.face_mask {
         let crop = job.portrait_crop.context("얼굴 참조 영역 누락")?;
         portrait(&original, &generated, crop, mask)
     } else {
@@ -157,6 +167,99 @@ fn join_shaft(
     }
 }
 
+fn patch_depths(width: u32, height: u32, patches: &[RearPatch], feather: u8) -> GrayImage {
+    // Take the maximum depth so overlaps cannot double the opacity.
+    let mut depths = GrayImage::new(width, height);
+    for p in patches {
+        let left = p.x * width / 1000;
+        let top = p.y * height / 1000;
+        let right = ((p.x + p.w) * width).div_ceil(1000);
+        let bottom = ((p.y + p.h) * height).div_ceil(1000);
+        for y in top..bottom {
+            let dy = (y - top).min(bottom - 1 - y);
+            for x in left..right {
+                let dx = (x - left).min(right - 1 - x);
+                let depth = &mut depths.get_pixel_mut(x, y)[0];
+                *depth = (*depth).max(dx.min(dy).min(u32::from(feather)) as u8);
+            }
+        }
+    }
+    depths
+}
+
+// New trousers can expose paper where the original coat was. Only recolor
+// paper connected to the verified outer border, not an enclosed pale garment.
+fn exposed_paper(image: &RgbImage, paper: Rgb<u8>) -> GrayImage {
+    use std::collections::VecDeque;
+    let (w, h) = image.dimensions();
+    let mut mask = GrayImage::new(w, h);
+    let mut queue = VecDeque::from([(0u32, 0u32)]);
+    mask.put_pixel(0, 0, image::Luma([1]));
+    while let Some((x, y)) = queue.pop_front() {
+        for (i, j) in [
+            (x.wrapping_sub(1), y),
+            (x + 1, y),
+            (x, y.wrapping_sub(1)),
+            (x, y + 1),
+        ] {
+            if i < w
+                && j < h
+                && mask.get_pixel(i, j)[0] == 0
+                && distance(*image.get_pixel(i, j), paper) <= 16
+            {
+                mask.put_pixel(i, j, image::Luma([1]));
+                queue.push_back((i, j));
+            }
+        }
+    }
+    mask
+}
+
+fn limit_outfit(original: &RgbImage, output: &mut RgbImage, regions: &[RearPatch]) {
+    let matte = paper(original)
+        .zip(paper(output))
+        .filter(|(a, b)| distance(*a, *b) <= 24)
+        .map(|(a, b)| (a, b, exposed_paper(output, b)));
+    if regions.is_empty() && matte.is_none() {
+        return;
+    }
+    let (width, height) = output.dimensions();
+    let scaled;
+    let resized = if original.dimensions() == output.dimensions() {
+        original
+    } else {
+        scaled = imageops::resize(original, width, height, imageops::FilterType::Lanczos3);
+        &scaled
+    };
+    let depths = (!regions.is_empty()).then(|| patch_depths(width, height, regions, 6));
+    for (x, y, pixel) in output.enumerate_pixels_mut() {
+        let src = *resized.get_pixel(x, y);
+        if src == *pixel {
+            continue;
+        }
+        let mut t = depths
+            .as_ref()
+            .map_or(0.0, |d| 1.0 - f64::from(d.get_pixel(x, y)[0]) / 6.0);
+        if let Some((a, b, exposed)) = &matte {
+            if exposed.get_pixel(x, y)[0] != 0 && distance(src, *a) > 12 {
+                *pixel = *a;
+            } else {
+                t = t.max(paper_weight(src, *pixel, *a, *b));
+            }
+        }
+        if t >= 1.0 {
+            *pixel = src;
+        } else if t > 0.0 {
+            smoothstep(pixel, src, t);
+        }
+    }
+}
+
+fn paper_weight(src: Rgb<u8>, pixel: Rgb<u8>, a: Rgb<u8>, b: Rgb<u8>) -> f64 {
+    let delta = distance(src, a).max(distance(pixel, b));
+    ((24.0 - f64::from(delta)) / 12.0).clamp(0.0, 1.0)
+}
+
 fn rear(original: RgbImage, mut output: RgbImage, patches: &[RearPatch]) -> RgbImage {
     let (width, height) = output.dimensions();
     let original = if original.dimensions() == output.dimensions() {
@@ -169,8 +272,7 @@ fn rear(original: RgbImage, mut output: RgbImage, patches: &[RearPatch]) -> RgbI
         .zip(paper(&output))
         .filter(|(a, b)| distance(*a, *b) <= 24);
     // Floor the start and ceil the exclusive end in unmirrored reference space.
-    // Take max depth so overlapping rectangles cannot accumulate opacity.
-    let mut depths = GrayImage::new(width, height);
+    let depths = patch_depths(width, height, patches, 4);
     for p in patches {
         let left = p.x * width / 1000;
         let top = p.y * height / 1000;
@@ -187,14 +289,6 @@ fn rear(original: RgbImage, mut output: RgbImage, patches: &[RearPatch]) -> RgbI
                 1,
             );
         }
-        for y in top..bottom {
-            let dy = (y - top).min(bottom - 1 - y);
-            for x in left..right {
-                let dx = (x - left).min(right - 1 - x);
-                let depth = &mut depths.get_pixel_mut(x, y)[0];
-                *depth = (*depth).max(dx.min(dy).min(4) as u8);
-            }
-        }
     }
     for (x, y, depth) in depths.enumerate_pixels() {
         let pixel = output.get_pixel_mut(x, y);
@@ -203,8 +297,7 @@ fn rear(original: RgbImage, mut output: RgbImage, patches: &[RearPatch]) -> RgbI
         // A paper tint change would otherwise reveal a rectangle. Only
         // transfer background where both images agree it is blank.
         if let Some((a, b)) = matte {
-            let delta = distance(src, a).max(distance(*pixel, b));
-            t = t.max(((24.0 - f64::from(delta)) / 12.0).clamp(0.0, 1.0));
+            t = t.max(paper_weight(src, *pixel, a, b));
         }
         if t > 0.0 {
             smoothstep(pixel, src, t);
@@ -217,6 +310,56 @@ fn rear(original: RgbImage, mut output: RgbImage, patches: &[RearPatch]) -> RgbI
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn outfit_matches_shared_paper_without_erasing_the_new_silhouette() {
+        let bg = Rgb([254, 254, 236]);
+        let next = Rgb([247, 248, 237]);
+        let mut source = RgbImage::from_pixel(200, 300, bg);
+        source.put_pixel(60, 210, Rgb([28; 3]));
+        source.put_pixel(65, 210, Rgb([28; 3]));
+        let mut out = RgbImage::from_pixel(200, 300, next);
+        for (x, y) in [(64, 210), (66, 210), (65, 209), (65, 211)] {
+            out.put_pixel(x, y, Rgb([28; 3]));
+        }
+        out.put_pixel(85, 20, bg);
+        out.put_pixel(120, 150, Rgb([68, 78, 76]));
+        limit_outfit(&source, &mut out, &[]);
+        assert_eq!(*out.get_pixel(60, 210), bg);
+        assert_eq!(*out.get_pixel(65, 210), next);
+        assert_eq!(*out.get_pixel(85, 20), bg);
+        assert_eq!(*out.get_pixel(84, 20), bg);
+        assert_eq!(*out.get_pixel(120, 150), Rgb([68, 78, 76]));
+        let mut textured = RgbImage::from_pixel(200, 300, next);
+        textured.put_pixel(0, 72, Rgb([22; 3]));
+        let copy = textured.clone();
+        limit_outfit(&source, &mut textured, &[]);
+        assert_eq!(copy, textured);
+    }
+
+    #[test]
+    fn outfit_boundary_is_inside_selection_and_overlaps_do_not_compound() {
+        let original = RgbImage::from_fn(200, 300, |x, y| Rgb([x as u8, y as u8, 0]));
+        let scaled = imageops::resize(&original, 100, 150, imageops::FilterType::Lanczos3);
+        let p = RearPatch {
+            x: 200,
+            y: 200,
+            w: 600,
+            h: 600,
+        };
+        let mut a = RgbImage::from_pixel(100, 150, Rgb([255; 3]));
+        let mut b = a.clone();
+        limit_outfit(&original, &mut a, &[p]);
+        limit_outfit(&original, &mut b, &[p, p]);
+        assert_eq!(a, b);
+        for (x, y, pixel) in a.enumerate_pixels() {
+            if !(20..80).contains(&x) || !(30..120).contains(&y) {
+                assert_eq!(pixel, scaled.get_pixel(x, y));
+            }
+        }
+        assert_eq!(*a.get_pixel(26, 36), Rgb([255; 3]));
+        assert!((1..255).contains(&a.get_pixel(23, 60)[2]));
+    }
 
     #[test]
     fn isolated_shaft_meets_the_patch_and_returns_to_the_generated_grip() {

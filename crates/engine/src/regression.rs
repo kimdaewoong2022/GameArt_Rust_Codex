@@ -147,6 +147,48 @@ mod monitoring;
 mod references;
 
 #[test]
+fn gpu_planner_only_frees_confirmed_idle_comfy_cache() {
+    for (queue, idle) in [
+        (json!({"queue_running":[],"queue_pending":[]}), true),
+        (json!({"queue_running":[[1]],"queue_pending":[]}), false),
+        (json!({"queue_running":[],"queue_pending":[[1]]}), false),
+        (json!({"queue_running":[]}), false),
+    ] {
+        let listener = TcpListener::bind(("127.0.0.1", 0)).unwrap();
+        let client = Local::new(listener.local_addr().unwrap().port()).unwrap();
+        let server = thread::spawn(move || {
+            let stats = json!({"system":{"comfyui_version":"0.49.0"},"devices":[{"type":"cuda"}]});
+            let mut steps = vec![("GET /system_stats ", stats), ("GET /queue ", queue)];
+            if idle {
+                steps.push(("POST /free ", json!({})));
+            }
+            for (expected, response) in steps {
+                let (mut stream, _) = listener.accept().unwrap();
+                let (route, body) = request(&stream);
+                assert!(route.starts_with(expected));
+                if expected.starts_with("POST") {
+                    assert_eq!(body, json!({"unload_models":true,"free_memory":true}));
+                }
+                let payload = response.to_string();
+                write!(
+                    stream,
+                    "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{payload}",
+                    payload.len()
+                )
+                .unwrap();
+            }
+        });
+        let result = client.free_idle_models();
+        if idle {
+            result.unwrap();
+        } else {
+            assert!(result.unwrap_err().to_string().contains("대기 중인 작업"));
+        }
+        server.join().unwrap();
+    }
+}
+
+#[test]
 fn lost_submit_response_only_uses_get_for_recovery() {
     let folder = tempfile::tempdir().unwrap();
     let (engine, pid, job) = attempt(folder.path());

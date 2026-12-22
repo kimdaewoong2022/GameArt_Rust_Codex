@@ -1,4 +1,5 @@
 import { useState } from "react";
+import { ChevronLeft, ChevronRight } from "lucide-react";
 import { api, type Job, type Snapshot } from "./api";
 import { pending } from "./plan";
 
@@ -20,6 +21,36 @@ interface Props {
   id: string;
   busy: boolean;
   perform: (request: () => Promise<Snapshot>) => void;
+}
+
+const pageSizes = [6, 12, 24, 48];
+
+export function QueuePagination({ page, pages, size, total, goTo, resize }: {
+  page: number; pages: number; size: number; total: number;
+  goTo: (page: number) => void; resize: (size: number) => void;
+}) {
+  if (total <= pageSizes[0]) return null;
+  const first = Math.max(1, Math.min(page - 2, pages - 4));
+  const last = Math.min(first + 4, pages);
+  const pageButton = (number: number) => <button key={number} aria-label={`${number}페이지`}
+    aria-current={number === page ? "page" : undefined} onClick={() => goTo(number)}>{number}</button>;
+  return <nav className="row queue-pages" aria-label="작업 대기열 페이지">
+    <div className="flex">
+      <select aria-label="페이지당 작업 수" value={size} onChange={event => resize(Number(event.target.value))}>
+        {pageSizes.map(n => <option key={n} value={n}>{n}건씩</option>)}
+      </select>
+      <span aria-live="polite">{(page - 1) * size + 1}–{Math.min(page * size, total)} / {total}건</span>
+    </div>
+    {pages > 1 && <div className="flex page-links">
+      <button aria-label="이전 페이지" disabled={page === 1} onClick={() => goTo(page - 1)}><ChevronLeft />이전</button>
+      {first > 1 && pageButton(1)}
+      {first > 2 && <span>…</span>}
+      {Array.from({ length: last - first + 1 }, (_, index) => pageButton(first + index))}
+      {last < pages - 1 && <span>…</span>}
+      {last < pages && pageButton(pages)}
+      <button aria-label="다음 페이지" disabled={page === pages} onClick={() => goTo(page + 1)}>다음<ChevronRight /></button>
+    </div>}
+  </nav>;
 }
 
 export function JobProgress({ job }: { job: Job }) {
@@ -79,7 +110,8 @@ export function Reduce({ job, id, busy, perform }: Props) {
       <label>변경할 세로(px)<input type="number" min={512} max={job.height} step={16}
         value={height || ""} onChange={e => setHeight(Number(e.target.value))} /></label>
       <p>{job.width} × {job.height} → {width} × {height}px<br />
-        {width * job.height !== height * job.width && "화면비가 달라집니다. "}원본 요청은 보존됩니다.</p>
+        {width * job.height !== height * job.width && "화면비가 달라집니다. "}원본 요청은 보존됩니다.
+        대기열 재개 후 한 장을 먼저 시험하고, 저장에 성공하면 같은 묶음의 호환 작업에 적용할지 선택합니다.</p>
       <button className="outline" disabled={busy || !valid}>축소 승인 후 새 작업 추가</button>
     </form>
   </details>;

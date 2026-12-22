@@ -12,6 +12,12 @@ use uuid::Uuid;
 
 #[path = "studio/continuity.rs"]
 mod continuity;
+#[path = "studio/identity.rs"]
+mod identity;
+#[path = "studio/project_style.rs"]
+mod project_style;
+#[path = "studio/reductions.rs"]
+mod reductions;
 #[path = "studio/trash.rs"]
 mod trash;
 
@@ -21,6 +27,8 @@ fn input() -> ProjectInput {
         genre: "모험".into(),
         aspect: "1:1".into(),
         style: Style {
+            style_reference_id: None,
+            technique: String::new(),
             palette: "황동".into(),
             line: "가는 선".into(),
             detail: "중간".into(),
@@ -37,10 +45,38 @@ fn open() -> (TempDir, Studio, String) {
     (root, studio, pid)
 }
 
+#[test]
+fn newer_project_does_not_block_others_or_open_for_writes() {
+    let (root, studio, good) = open();
+    let future = studio.create_project(input()).unwrap().id;
+    let path = studio.project_dir(&future).unwrap().join("project.sqlite");
+    drop(studio);
+    rusqlite::Connection::open(&path)
+        .unwrap()
+        .pragma_update(None, "user_version", 999)
+        .unwrap();
+    let bytes = fs::read(&path).unwrap();
+    let studio = Studio::open(&root.path().join("게임 아트 작업실")).unwrap();
+    assert_eq!(studio.projects().unwrap().len(), 1);
+    assert_eq!(studio.projects().unwrap()[0].id, good);
+    assert_eq!(studio.unsupported_projects().get(&future), Some(&999));
+    assert!(matches!(
+        studio.save_project(&future, input()),
+        Err(Error::UnsupportedSchema(999))
+    ));
+    studio.enqueue_batch(&good, batch("simulation")).unwrap();
+    assert_eq!(claim(&studio, &good).mode, "simulation");
+    drop(studio);
+    assert_eq!(fs::read(&path).unwrap(), bytes);
+}
+
 fn batch(mode: &str) -> Batch {
     Batch {
+        project_style: false,
+        low_memory: false,
         batch_id: Uuid::new_v4().to_string(),
         portrait_crop: None,
+        identity: None,
         face_mask: None,
         mirror_rear: false,
         rear_patches: vec![],
@@ -215,12 +251,16 @@ fn queue_fifo_pause_cancel_and_individual_retry() {
     studio.enqueue_batch(&pid, batch("real")).unwrap();
     studio.enqueue_batch(&pid, batch("simulation")).unwrap();
     studio.enqueue_batch(&pid, batch("simulation")).unwrap();
-    assert!(studio.claim_next(&pid, false).unwrap().is_none());
     let jobs = studio.snapshot(&pid).unwrap().jobs;
+    studio.pause_queue(&pid, true).unwrap();
+    assert!(studio.claim_next(&pid, false).unwrap().is_none());
+    studio.pause_queue(&pid, false).unwrap();
+    let first = studio.claim_next(&pid, false).unwrap().unwrap();
+    assert_eq!(first.id, jobs[1].id);
+    assert_eq!(studio.job(&pid, &jobs[0].id).unwrap().attempt, 0);
+    assert!(studio.claim_next(&pid, false).unwrap().is_none());
     studio.cancel_job(&pid, &jobs[0].id).unwrap();
     assert!(studio.retry_job(&pid, &jobs[0].id).is_err());
-    let first = claim(&studio, &pid);
-    assert_eq!(first.id, jobs[1].id);
     assert!(studio.cancel_job(&pid, &first.id).is_err());
     assert!(studio.submitted(&pid, &first.id, "some-id", 8188).is_err());
     studio.pause_queue(&pid, true).unwrap();
@@ -615,6 +655,30 @@ fn migration_keeps_existing_jobs_and_enqueue_is_atomic_on_db_error() {
     drop(conn);
 
     let studio = Studio::open(&root.path().join("게임 아트 작업실")).unwrap();
+    let saved = fs::read_dir(database.parent().unwrap())
+        .unwrap()
+        .map(|e| e.unwrap().path())
+        .find(|path| {
+            path.file_name()
+                .unwrap()
+                .to_string_lossy()
+                .starts_with("before-v1-")
+                && path.extension().is_some_and(|s| s == "sqlite")
+        })
+        .expect("missing pre-migration database");
+    let old =
+        rusqlite::Connection::open_with_flags(saved, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY)
+            .unwrap();
+    assert_eq!(
+        old.query_row("PRAGMA user_version", [], |r| r.get::<_, usize>(0))
+            .unwrap(),
+        1
+    );
+    assert_eq!(
+        old.query_row("SELECT count(*) FROM jobs", [], |r| r.get::<_, usize>(0))
+            .unwrap(),
+        1
+    );
     assert_eq!(studio.add_trend(&pid, trend()).unwrap().len(), 1);
     let conn = rusqlite::Connection::open(&database).unwrap();
     conn.execute_batch(
@@ -985,6 +1049,8 @@ fn mixed_batch_scopes_crop_and_face_mask_to_portraits_after_restart_and_oom_redu
         assert_eq!(reduced.portrait_crop, expected_crop);
         assert_eq!(reduced.face_mask, j.face_mask);
         assert_eq!(reduced.view, j.view);
+        studio.cancel_job(&pid, &reduced.id).unwrap();
+        studio.pause_queue(&pid, false).unwrap();
         if j.face_mask.is_some() {
             studio.retry_job(&pid, &j.id).unwrap();
             assert_eq!(claim(&studio, &pid).face_mask, Some(mask));

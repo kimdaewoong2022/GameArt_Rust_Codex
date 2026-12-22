@@ -1,6 +1,8 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
-use gameart_engine::{Brief, Delivery, Diagnosis, Engine, Plan, Proof, Settings};
+use gameart_engine::{
+    Brief, Delivery, Diagnosis, Engine, IdeaRequest, Plan, PromptIdea, Proof, Settings,
+};
 use gameart_studio::{
     Backup, Batch, Combo, Project, ProjectInput, Reference, Review, ReviewInput, Rights,
     RightsInput, Snapshot, Trend, TrendInput,
@@ -27,8 +29,28 @@ fn settings(state: App<'_>) -> Settings {
 }
 
 #[tauri::command]
-async fn diagnose(state: App<'_>, settings: Settings) -> Reply<Diagnosis> {
-    blocking(state, move |e| e.diagnose(settings)).await
+async fn diagnose(
+    state: App<'_>,
+    settings: Settings,
+    save_defaults: Option<bool>,
+) -> Reply<Diagnosis> {
+    blocking(state, move |e| {
+        e.inspect_settings(settings, save_defaults.unwrap_or(false))
+    })
+    .await
+}
+#[tauri::command]
+async fn generation_trial(
+    state: App<'_>,
+    fingerprint: String,
+    width: u32,
+    height: u32,
+    edit: bool,
+) -> Reply<Diagnosis> {
+    blocking(state, move |e| {
+        e.generation_trial(&fingerprint, width, height, edit)
+    })
+    .await
 }
 #[tauri::command]
 async fn projects(state: App<'_>) -> Reply<Vec<Project>> {
@@ -91,9 +113,16 @@ async fn automatic_character(
     reference_id: String,
     version: u32,
     seed: String,
+    low_memory: Option<bool>,
 ) -> Reply<Snapshot> {
     blocking(state, move |e| {
-        e.enqueue_character_set(&project_id, &reference_id, version, seed.parse()?)?;
+        e.enqueue_character_set_with_memory(
+            &project_id,
+            &reference_id,
+            version,
+            seed.parse()?,
+            low_memory.unwrap_or_else(|| e.settings().low_memory),
+        )?;
         Ok(e.studio.snapshot(&project_id)?)
     })
     .await
@@ -208,32 +237,33 @@ async fn add_trend(state: App<'_>, project_id: String, input: TrendInput) -> Rep
     .await
 }
 #[tauri::command]
-async fn lm_models(state: App<'_>) -> Reply<Vec<String>> {
-    blocking(state, Engine::lm_models).await
-}
-#[tauri::command]
-async fn plan_prompt(
-    state: App<'_>,
-    project_id: String,
-    model_id: String,
-    brief: String,
-    locked: String,
-    changes: String,
-    trend_ids: Vec<String>,
-) -> Reply<Plan> {
-    blocking(state, move |e| {
-        e.plan_prompt(
-            &project_id,
-            Brief {
-                model_id,
-                brief,
-                locked,
-                changes,
-                trend_ids,
-            },
-        )
+async fn lm_models(state: App<'_>, ideas: Option<bool>) -> Reply<Vec<String>> {
+    blocking(state, move |engine| {
+        if ideas == Some(true) {
+            engine.idea_models()
+        } else {
+            engine.lm_models()
+        }
     })
     .await
+}
+#[tauri::command]
+async fn prompt_ideas(
+    state: App<'_>,
+    project_id: String,
+    input: IdeaRequest,
+    on_batch: tauri::ipc::Channel<Vec<PromptIdea>>,
+) -> Reply<Vec<PromptIdea>> {
+    blocking(state, move |e| {
+        e.prompt_ideas_with_progress(&project_id, input, |batch| {
+            let _ = on_batch.send(batch.to_vec());
+        })
+    })
+    .await
+}
+#[tauri::command]
+async fn plan_prompt(state: App<'_>, project_id: String, input: Brief) -> Reply<Plan> {
+    blocking(state, move |e| e.plan_prompt(&project_id, input)).await
 }
 
 #[tauri::command]
@@ -244,6 +274,28 @@ async fn style_history(state: App<'_>, project_id: String) -> Reply<Vec<Project>
 async fn derive_reference(state: App<'_>, project_id: String, job_id: String) -> Reply<Reference> {
     blocking(state, move |e| {
         Ok(e.studio.derive_reference(&project_id, &job_id)?)
+    })
+    .await
+}
+#[tauri::command]
+async fn derive_style_reference(
+    state: App<'_>,
+    project_id: String,
+    job_id: String,
+) -> Reply<Reference> {
+    blocking(state, move |e| {
+        Ok(e.studio.derive_style_reference(&project_id, &job_id)?)
+    })
+    .await
+}
+#[tauri::command]
+async fn derive_expression_reference(
+    state: App<'_>,
+    project_id: String,
+    job_id: String,
+) -> Reply<Reference> {
+    blocking(state, move |e| {
+        Ok(e.studio.derive_expression_reference(&project_id, &job_id)?)
     })
     .await
 }
@@ -273,6 +325,19 @@ async fn reduced_job(
 ) -> Reply<Snapshot> {
     blocking(state, move |e| {
         e.reduced_job(&project_id, &job_id, width, height)?;
+        Ok(e.studio.snapshot(&project_id)?)
+    })
+    .await
+}
+#[tauri::command]
+async fn resolve_reduction(
+    state: App<'_>,
+    project_id: String,
+    job_id: String,
+    apply: bool,
+) -> Reply<Snapshot> {
+    blocking(state, move |e| {
+        e.studio.resolve_reduction(&project_id, &job_id, apply)?;
         Ok(e.studio.snapshot(&project_id)?)
     })
     .await
@@ -363,6 +428,7 @@ fn desktop() -> tauri::Builder<tauri::Wry> {
     tauri::Builder::default().invoke_handler(tauri::generate_handler![
         settings,
         diagnose,
+        generation_trial,
         projects,
         create_project,
         save_project,
@@ -385,11 +451,15 @@ fn desktop() -> tauri::Builder<tauri::Wry> {
         list_trends,
         add_trend,
         lm_models,
+        prompt_ideas,
         plan_prompt,
         style_history,
         derive_reference,
+        derive_style_reference,
+        derive_expression_reference,
         resolve_job,
         reduced_job,
+        resolve_reduction,
         rights,
         record_rights,
         mask_rights,
@@ -402,11 +472,17 @@ fn desktop() -> tauri::Builder<tauri::Wry> {
 }
 
 fn main() {
+    let mut context = tauri::generate_context!();
+    // Tauri derives both the project root and the default Windows WebView profile
+    // from this identifier. Never migrate release projects on a development run.
+    if cfg!(debug_assertions) {
+        context.config_mut().identifier.push_str(".dev");
+    }
     desktop()
         .setup(|app| {
             start_engine(app, &app.path().app_local_data_dir()?)?;
             Ok(())
         })
-        .run(tauri::generate_context!())
+        .run(context)
         .expect("GameArt Studio 시작 실패. 실행 중인 창 및 데이터 폴더를 확인하세요.");
 }

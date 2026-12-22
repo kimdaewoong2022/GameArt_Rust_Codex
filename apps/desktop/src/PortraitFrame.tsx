@@ -1,6 +1,7 @@
 import { useState } from "react";
 import { Focus, RotateCcw } from "lucide-react";
 import type { Batch, FaceMask } from "./api";
+import { expressionMask } from "./plan";
 import "./portrait.css";
 
 type Crop = NonNullable<Batch["portraitCrop"]>;
@@ -31,7 +32,7 @@ export function frameAt(bounds: Size, size: number, cx: number, cy: number): Cro
 
 // A simple paper background lets us estimate the head from a standing silhouette.
 // Do not guess the face in a landscape, a close-up or a complex background.
-export function suggestFrame({ w, h }: Size, pixels: Uint8ClampedArray, sw: number, sh: number): Crop | null {
+export function suggestFrame({ w, h }: Size, pixels: Uint8ClampedArray, sw: number, sh: number, head = false): Crop | null {
   if (w >= h || w < 64 || pixels.length !== sw * sh * 4) return null;
   const different = (i: number) => Math.max(...[0, 1, 2].map(c => Math.abs(pixels[i + c] - pixels[c]))) > 55;
   let left = sw, right = 0, top = sh, bottom = 0, edges = 0;
@@ -48,11 +49,16 @@ export function suggestFrame({ w, h }: Size, pixels: Uint8ClampedArray, sw: numb
   }
   const height = h * (bottom + 1 - top) / sh;
   if (edges > (sw + sh) * .05 || height < h * .36 || (right - left) * w / sw > height * .85) return null;
+  if (head) {
+    // A dedicated second reference should include the head and as little clothing as possible.
+    const side = Math.round(height * .215 / 16) * 16;
+    return frameAt({ w, h }, side, (left + right + 1) * w / (2 * sw), top * h / sh + .42 * side);
+  }
   const size = Math.round(height * .44 / 16) * 16;
   return frameAt({ w, h }, size, (left + right + 1) * w / (2 * sw), top * h / sh + .39 * size);
 }
 
-function estimate(image: HTMLImageElement, bounds: Size) {
+function estimate(image: HTMLImageElement, bounds: Size, head = false) {
   const sample = document.createElement("canvas");
   const ratio = Math.min(1, 320 / Math.max(bounds.w, bounds.h));
   sample.width = Math.round(ratio * bounds.w);
@@ -60,32 +66,41 @@ function estimate(image: HTMLImageElement, bounds: Size) {
   const context = sample.getContext("2d");
   if (!context) return null;
   context.drawImage(image, 0, 0, sample.width, sample.height);
-  return suggestFrame(bounds, context.getImageData(0, 0, sample.width, sample.height).data, sample.width, sample.height);
+  return suggestFrame(bounds, context.getImageData(0, 0, sample.width, sample.height).data, sample.width, sample.height, head);
 }
 
-export function PortraitFrame({ src, crop, change, square, mask, setMask }: {
+export function initialHead(image: HTMLImageElement) {
+  const bounds = { w: image.naturalWidth, h: image.naturalHeight };
+  const { w, h } = bounds;
+  if (Math.min(w, h) < 64) return null;
+  return estimate(image, bounds, true) ?? frameAt(bounds, Math.min(w * .4, h * .22), w / 2, h * .16);
+}
+
+export function PortraitFrame({ src, crop, change, square, mask, setMask, head, expression }: {
   src: string; crop: Batch["portraitCrop"]; change: (crop: Crop | null) => void;
-  square: boolean; mask?: FaceMask; setMask: (mask?: FaceMask) => void;
-}) {
+} & ({ head: true; square?: never; mask?: never; setMask?: never; expression?: boolean }
+  | { head?: false; square: boolean; mask?: FaceMask; setMask: (mask?: FaceMask) => void; expression?: never })) {
   const [bounds, setBounds] = useState<Size>();
   const [suggestion, suggest] = useState<Crop | null>(null);
   const minSide = bounds ? Math.min(bounds.w, bounds.h) : 0;
+  const guide = expression ? expressionMask : mask;
   const initial = bounds && (suggestion || frameAt(bounds, minSide * .6, bounds.w / 2, bounds.h * .34));
   return <div className="portrait-frame">
     <div className="row">
-      <label className="flex"><input type="checkbox" checked={!!crop} disabled={minSide < 64}
-        onChange={e => change(e.target.checked && initial ? initial : null)} />얼굴·어깨 영역 고정</label>
+      {head ? <strong className="flex"><Focus />얼굴 참조 영역</strong> :
+        <label className="flex"><input type="checkbox" checked={!!crop} disabled={minSide < 64}
+          onChange={e => change(e.target.checked && initial ? initial : null)} />얼굴·어깨 영역 고정</label>}
       {crop && initial && <button type="button" className="text-link" onClick={() => change(initial)}>
         <RotateCcw />초기 위치
       </button>}
     </div>
     <div className={mask ? "portrait-preview masking" : "portrait-preview"} hidden={!crop}>
       <div className="portrait-source">
-        <img src={src} alt="표정의 참조 영역 선택" onLoad={e => {
+        <img src={src} alt={head ? "동일 인물의 얼굴 영역 선택" : "표정의 참조 영역 선택"} onLoad={e => {
           const image = e.currentTarget;
           const dims = { w: image.naturalWidth, h: image.naturalHeight };
           setBounds(dims);
-          const proposed = estimate(image, dims);
+          const proposed = head ? initialHead(image) : estimate(image, dims);
           suggest(proposed);
           if (crop === undefined) change(proposed);
         }} onClick={e => {
@@ -106,10 +121,10 @@ export function PortraitFrame({ src, crop, change, square, mask, setMask }: {
             setMask({ ...mask, cx, cy });
           }}>
           <image href={src} width={bounds.w} height={bounds.h} />
-          {mask && <g transform={`translate(${crop.x} ${crop.y}) scale(${crop.size / 1000})`} fill="none">
-            <ellipse {...mask} stroke="#161331" strokeWidth={3} vectorEffect="non-scaling-stroke" />
-            <ellipse {...mask} stroke="#94ffe8" strokeWidth={1.5} vectorEffect="non-scaling-stroke" />
-            <ellipse {...mask} rx={mask.rx * .8} ry={mask.ry * .8} stroke="#3c2f69" strokeDasharray="3 3"
+          {guide && <g transform={`translate(${crop.x} ${crop.y}) scale(${crop.size / 1000})`} fill="none">
+            <ellipse {...guide} stroke="#161331" strokeWidth={3} vectorEffect="non-scaling-stroke" />
+            <ellipse {...guide} stroke="#94ffe8" strokeWidth={1.5} vectorEffect="non-scaling-stroke" />
+            <ellipse {...guide} rx={guide.rx * .8} ry={guide.ry * .8} stroke="#3c2f69" strokeDasharray="3 3"
               strokeWidth={1} vectorEffect="non-scaling-stroke" />
           </g>}
         </svg>
@@ -125,7 +140,8 @@ export function PortraitFrame({ src, crop, change, square, mask, setMask }: {
         {mask && <MaskControls mask={mask} change={setMask} />}
       </>}
     </div>
-    {crop ? <>
+    {expression ? <p>왼쪽 그림에서 얼굴 위치와 크기를 조절해 눈썹과 입을 점선 안에 맞추세요. 실선 바깥은 기준본의 의상과 포즈를 그대로 유지합니다.</p>
+      : head ? <p>왼쪽 원본에서 얼굴을 누르고 크기를 조절하세요. 정수리부터 턱까지 넣고 옷깃과 어깨는 가급적 제외하세요.</p> : crop ? <>
       <p>왼쪽 원본을 눌러 참조 중심을 옮기세요. 머리와 옷깃이 모두 보이는지 확인하세요.</p>
       <label className="flex mask-option"><input type="checkbox" checked={!!mask} disabled={!square}
         onChange={e => setMask(e.target.checked ? defaultMask : undefined)} />표정만 변경</label>

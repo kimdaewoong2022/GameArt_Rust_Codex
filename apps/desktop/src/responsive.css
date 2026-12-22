@@ -20,9 +20,12 @@
   .choices { margin-block: 9px; }
   .sidebar { padding-top: 19px; }
 }
+@media (max-width: 1350px) {
+  .sidebar .brand { font-size: 18px; white-space: nowrap; padding-left: 2px; }
+  .sidebar .brand span { width: 28px; height: 28px; }
+}
 @media (max-width: 1210px) {
   .sidebar { padding-inline: 11px; }
-  .sidebar .brand { font-size: 18px; }
   .brand span { width: 28px; height: 28px; }
   .engine { padding-inline: 8px; }
   .inner { padding-inline: 19px; }

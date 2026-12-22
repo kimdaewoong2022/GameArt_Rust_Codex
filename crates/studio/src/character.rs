@@ -99,6 +99,9 @@ pub(super) fn compose(
     if batch.reference_id.is_none() || batch.kind != "character" {
         return Ok(ordinary());
     }
+    if let Some(identity) = &batch.identity {
+        return Ok(identity.prompt(view, base));
+    }
     let hip = hip_side(batch);
     if is_portrait_view(view) {
         // A belt mentioned in a close-up often reappears at the shoulder.

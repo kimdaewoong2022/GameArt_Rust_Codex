@@ -1,6 +1,6 @@
 use anyhow::{Context, Result, ensure};
-use gameart_studio::{Batch, Studio};
-use image::RgbImage;
+use gameart_studio::{Batch, FaceMask, Studio};
+use image::{RgbImage, imageops};
 use serde_json::json;
 use uuid::Uuid;
 #[path = "automatic_belt.rs"]
@@ -18,29 +18,65 @@ mod portrait;
 #[path = "automatic_shield.rs"]
 mod shield;
 
-// Output outside the face is already required to be pixel-identical. Ignore
-// small channel fluctuations inside the mask when comparing two expressions.
-fn same_expression(a: &RgbImage, b: &RgbImage) -> bool {
-    a.dimensions() == b.dimensions()
-        && a.pixels()
-            .zip(b.pixels())
-            .filter(|(p, q)| (0..3).any(|i| p[i].abs_diff(q[i]) > 40))
-            .take(501)
-            .count()
-            <= 500
+// Keep the same minimum changed area as a fraction of the 1024² portrait.
+fn portrait_limit(image: &RgbImage, pixels_at_1024: usize) -> usize {
+    pixels_at_1024 * image.width() as usize * image.height() as usize / (1024 * 1024)
+}
+
+fn editable(mask: FaceMask, x: u32, y: u32, w: u32, h: u32) -> bool {
+    let axis = |pos: u32, side: u32, center: u32, radius: u32| {
+        ((pos as f64 + 0.5) * 1000. / side as f64 - center as f64) / radius as f64
+    };
+    axis(x, w, mask.cx, mask.rx).powi(2) + axis(y, h, mask.cy, mask.ry).powi(2) < 1.
+}
+
+// A reduced retry can have a different size from a previously accepted sibling.
+// Compare on the smaller grid and exclude resampling noise outside the face.
+fn same_expression(a: &RgbImage, b: &RgbImage, mask: FaceMask) -> bool {
+    let (small, large) = if a.width() <= b.width() {
+        (a, b)
+    } else {
+        (b, a)
+    };
+    let (w, h) = small.dimensions();
+    let resized;
+    let other = if small.dimensions() == large.dimensions() {
+        large
+    } else {
+        resized = imageops::resize(large, w, h, imageops::FilterType::Lanczos3);
+        &resized
+    };
+    let limit = portrait_limit(small, 500);
+    small
+        .enumerate_pixels()
+        .zip(other.pixels())
+        .filter(|((x, y, p), q)| {
+            (0..3).any(|i| p[i].abs_diff(q[i]) > 40) && editable(mask, *x, *y, w, h)
+        })
+        .take(limit + 1)
+        .count()
+        <= limit
 }
 
 #[test]
 fn portrait_differences_ignore_noise_but_keep_small_expression_changes() {
+    let mask = FaceMask {
+        cx: 500,
+        cy: 500,
+        rx: 175,
+        ry: 188,
+    };
     let a = RgbImage::from_pixel(1024, 1024, image::Rgb([170; 3]));
-    let mut b = RgbImage::from_pixel(1024, 1024, image::Rgb([172; 3]));
-    assert!(same_expression(&a, &b));
-    for y in 450..460 {
-        for x in 480..546 {
-            b.put_pixel(x, y, image::Rgb([45; 3]));
+    for size in [1024, 768, 512] {
+        let mut b = RgbImage::from_pixel(size, size, image::Rgb([172; 3]));
+        assert!(same_expression(&a, &b, mask));
+        for y in size * 450 / 1024..size * 460 / 1024 {
+            for x in size * 480 / 1024..size * 546 / 1024 {
+                b.put_pixel(x, y, image::Rgb([45; 3]));
+            }
         }
+        assert!(!same_expression(&b, &a, mask));
     }
-    assert!(!same_expression(&a, &b));
 }
 
 pub(crate) fn assess(
@@ -48,7 +84,6 @@ pub(crate) fn assess(
     pid: &str,
     j: &gameart_studio::Job,
 ) -> Result<Option<&'static str>> {
-    use image::imageops;
     let (source, bytes) = crate::reference::checked(
         studio,
         pid,
@@ -63,13 +98,10 @@ pub(crate) fn assess(
         let crop = j.portrait_crop.context("얼굴 영역 누락")?;
         let region = imageops::crop_imm(&im, crop.x, crop.y, crop.size, crop.size);
         let frame = imageops::resize(&*region, w, h, imageops::FilterType::Lanczos3);
-        let axis = |pos: u32, side: u32, center: u32, radius: u32| {
-            ((pos as f64 + 0.5) * 1000. / side as f64 - center as f64) / radius as f64
-        };
         let mut changed = 0;
         for (x, y, p) in out.enumerate_pixels() {
             let q = frame.get_pixel(x, y);
-            if axis(x, w, mask.cx, mask.rx).powi(2) + axis(y, h, mask.cy, mask.ry).powi(2) >= 1. {
+            if !editable(mask, x, y, w, h) {
                 if p != q {
                     return Ok(Some("얼굴 밖 보호 영역 변경"));
                 }
@@ -77,7 +109,7 @@ pub(crate) fn assess(
                 changed += 1;
             }
         }
-        if changed <= 1500 {
+        if changed <= portrait_limit(&out, 1500) {
             return Ok(Some("얼굴 변화 부족"));
         }
         if eyewear::extra_rim(&frame, &out, mask) && eyewear::mouth_mask(&im, crop) == Some(mask) {
@@ -95,7 +127,7 @@ pub(crate) fn assess(
             }
             let bytes = crate::media::checked(studio, pid, &peer)?;
             let other = crate::media::decode(&bytes, &peer)?.into_rgb8();
-            if same_expression(&out, &other) {
+            if same_expression(&out, &other, mask) {
                 return Ok(Some("다른 표정과 얼굴 변화가 거의 동일함"));
             }
         }
@@ -485,6 +517,17 @@ fn metallic_head(im: &RgbImage, patch: gameart_studio::RearPatch) -> bool {
 }
 
 pub fn plan(studio: &Studio, pid: &str, rid: &str, version: u32, seed: u64) -> Result<Vec<Batch>> {
+    plan_with_memory(studio, pid, rid, version, seed, false)
+}
+
+pub fn plan_with_memory(
+    studio: &Studio,
+    pid: &str,
+    rid: &str,
+    version: u32,
+    seed: u64,
+    low_memory: bool,
+) -> Result<Vec<Batch>> {
     let (source, bytes) = crate::reference::checked(studio, pid, rid)?;
     let inherited = source
         .parent_job_id
@@ -531,8 +574,21 @@ pub fn plan(studio: &Studio, pid: &str, rid: &str, version: u32, seed: u64) -> R
         let mut hair_rear = None;
         let mut pouch = None;
         let views = gameart_studio::CHARACTER_VIEWS;
-        let (ow, oh) = if face { (1024, 1024) } else { (832, 1216) };
-        let mut b = json!({"batchId":Uuid::new_v4().to_string(),"version":version,"kind":"character","mode":"real","excluded":[],"width":ow,"height":oh,"views":if face {&views[3..]}else{&views[..3]},"seeds":[seed.to_string()],"referenceId":rid,"mirrorRear":!face,"prompt":if face {"Keep this exact framing and change only the expression."}else{&prompt}});
+        // Both profiles preserve the body aspect ratio for protected rear patches.
+        // Crops and masks always refer to the original reference, never a downscale.
+        let (ow, oh) = match (low_memory, face) {
+            (false, false) => (832, 1216),
+            (false, true) => (1024, 1024),
+            (true, false) => (624, 912),
+            (true, true) => (768, 768),
+        };
+        let mut b = json!({
+            "batchId":Uuid::new_v4().to_string(), "version":version, "kind":"character", "mode":"real",
+            "projectStyle":true, "lowMemory": low_memory, "excluded":[], "width":ow, "height":oh,
+            "views":if face {&views[3..]}else{&views[..3]}, "seeds":[seed.to_string()],
+            "referenceId":rid, "mirrorRear":!face,
+            "prompt":if face {"Keep this exact framing and change only the expression."}else{&prompt}
+        });
         if face {
             let crop = gameart_studio::PortraitCrop { x, y, size };
             let mask = if let Some(mask) = eyewear::mouth_mask(&im, crop) {
@@ -574,9 +630,13 @@ pub fn plan(studio: &Studio, pid: &str, rid: &str, version: u32, seed: u64) -> R
         {
             let axe = metallic_head(&im, prop);
             let weapon = if axe {
-                b["prompt"] = json!(
-                    "Keep the exact same character, face, hairstyle, outfit, colors and equipment attachment points. Preserve the original illustration style."
+                let mut instruction = String::from(
+                    "Keep the exact same character, face, hairstyle, outfit, colors and equipment attachment points.",
                 );
+                if studio.style_at(pid, version)?.style_reference_id.is_none() {
+                    instruction.push_str(" Preserve the original illustration style.");
+                }
+                b["prompt"] = json!(instruction);
                 "one long wooden battle axe with a broad blade pointing DOWN next to the boot, handle held at thigh level"
             } else {
                 "one long-handled weapon with the same broad blade pointing DOWN next to the boot, handle held at thigh level in the foreground fist, other hand empty"

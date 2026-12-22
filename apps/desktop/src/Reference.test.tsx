@@ -2,7 +2,7 @@ import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { act, cleanup, fireEvent, render, screen } from "@testing-library/react";
 import App from "./App";
 import { api, type Job, type Project, type Reference } from "./api";
-import { editSamples, variants } from "./plan";
+import { editSamples, memoryDraft, newDraft, variants } from "./plan";
 import { Viewer } from "./Viewer";
 
 const project: Project = {
@@ -81,6 +81,34 @@ it("keeps the front reference and generates only the profile and rear on request
   }));
 });
 
+it("uses the selected edit profile for automatic production", async () => {
+  vi.mocked(api.references).mockResolvedValue([reference]);
+  vi.mocked(api.diagnose).mockResolvedValue({ settings, ready: true, editReady: false,
+    lowMemoryEditReady: true, status: "READY", checks: [] });
+  const automatic = vi.spyOn(api, "automatic").mockResolvedValue({ project, paused: false, jobs: [] });
+  render(<App />);
+  fireEvent.change(await screen.findByLabelText("프로젝트 참조 이미지"), { target: { value: reference.id } });
+  await screen.findByAltText("선택한 참조 이미지");
+  click("실제 생성");
+  click("기준본 자동 제작 · 6장");
+  expect(automatic).not.toHaveBeenCalled();
+  click("저메모리");
+  screen.getByText(/전신 624×912 .*표정 768×768 .*0.5MP/);
+  click("기준본 자동 제작 · 6장");
+  await screen.findByRole("heading", { name: "작업 대기열" });
+  expect(automatic).toHaveBeenCalledExactlyOnceWith(project.id, reference.id, project.version, expect.any(String), true);
+});
+
+it("maps paired presets and preserves custom dimensions and reference edits", () => {
+  const draft = newDraft(project, "background", true);
+  expect(draft).toMatchObject({ width: 960, height: 544, lowMemory: true });
+  expect(memoryDraft(draft, false)).toMatchObject({ width: 1280, height: 720, lowMemory: false });
+  const manual = { ...draft, width: 640, height: 640, referenceId: reference.id, prompt: "Keep the face" };
+  const changed = memoryDraft(manual, false);
+  expect(changed.batchId).not.toBe(draft.batchId);
+  expect(changed).toEqual({ ...manual, lowMemory: false, batchId: changed.batchId });
+});
+
 it("discards late image data from an earlier selection", async () => {
   vi.mocked(api.references).mockResolvedValue([reference, { ...reference, id: "other", name: "섬.png" }]);
   let finishImage!: (value: string) => void;
@@ -98,7 +126,7 @@ it("reuses an image for backgrounds, checks edit readiness separately, and retur
   vi.mocked(api.references).mockResolvedValue([reference]);
   vi.mocked(api.diagnose).mockResolvedValue({ settings, ready: true, editReady: false, status: "READY", checks: [] });
   render(<App />);
-  await screen.findByText("문구로만 생성 가능");
+  await screen.findByText("문구 생성 환경 준비됨");
   await screen.findByText("파일 선택");
   click("배경");
   fireEvent.change(await screen.findByLabelText("프로젝트 참조 이미지"), { target: { value: reference.id } });
@@ -131,7 +159,7 @@ it("keeps the original selection after a bad replacement and blocks an unreadabl
 
 it("compares an edited output to the reference and shows the saved PNG digest", async () => {
   const job: Job = {
-    id: "result", batchId: "group", mode: "real", kind: "background", version: 1, referenceId: reference.id,
+    id: "result", batchId: "group", mode: "real", kind: "background", version: 1, referenceId: reference.id, lowMemory: true,
     width: 1280, height: 720, prompt: editSamples.background, view: "", seed: "12", state: "succeeded",
     sequence: 1, attempt: 1, createdAt: 1, error: null, output: {
       width: 1280, height: 720, sha256: "b", modelHash: "c", graphHash: "d", serverVersion: "local", elapsedMs: 42,
@@ -146,6 +174,7 @@ it("compares an edited output to the reference and shows the saved PNG digest", 
   fireEvent.click(screen.getByLabelText("겹쳐 보기"));
   expect(screen.getByLabelText("비교본 불투명도")).toBeTruthy();
   click("생성 이력");
+  screen.getByText("저메모리");
   await screen.findByText(reference.sha256);
 });
 

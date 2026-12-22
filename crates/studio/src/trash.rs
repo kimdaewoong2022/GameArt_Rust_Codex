@@ -1,16 +1,7 @@
 //! Reversible removal of generated candidates. A tombstone never changes file paths.
-use std::{
-    fs::File,
-    io::{self, Read},
-    path::Path,
-};
-
 use rusqlite::{Connection, OptionalExtension, TransactionBehavior::Immediate, params};
-use sha2::{Digest, Sha256};
 
-use crate::{
-    Error, MAX_REFERENCE_PNG, Result, Studio, check_file, check_id, dir, id, now, queue::job,
-};
+use crate::{Error, Result, Studio, check_id, dir, id, now, paths::verified_image, queue::job};
 
 pub(super) const TRASHED: Error = Error::Invalid("휴지통에 있는 이미지입니다. 먼저 복원하세요.");
 
@@ -22,27 +13,6 @@ pub(super) fn ensure_visible(conn: &Connection, jid: &str) -> Result<()> {
         return Err(TRASHED);
     }
     Ok(())
-}
-
-fn verified(path: &Path, sha: &str) -> Result<File> {
-    check_file(path)?;
-    let mut options = File::options();
-    options.read(true);
-    #[cfg(windows)]
-    {
-        use std::os::windows::fs::OpenOptionsExt;
-        // Allow other readers, but keep the file stable until the database commit.
-        options.share_mode(1);
-    }
-    let mut file = options.open(path)?;
-    let mut hash = Sha256::new();
-    let count = io::copy(&mut file.by_ref().take(MAX_REFERENCE_PNG + 1), &mut hash)?;
-    if !(1..=MAX_REFERENCE_PNG).contains(&count) || format!("{:x}", hash.finalize()) != sha {
-        return Err(Error::Invalid(
-            "HASH_MISMATCH · 원본 또는 기준본 사본이 변경되어 복원할 수 없습니다.",
-        ));
-    }
-    Ok(file)
 }
 
 impl Studio {
@@ -60,6 +30,18 @@ impl Studio {
         {
             return Err(Error::Invalid(
                 "완료된 실제 생성 이미지만 휴지통으로 옮길 수 있습니다.",
+            ));
+        }
+        if tx
+            .prepare(
+                "SELECT 1 FROM reference_origins o JOIN style_revisions s
+             ON json_extract(s.input_json,'$.style.styleReferenceId')=o.reference_id
+             WHERE o.parent_job_id=?1",
+            )?
+            .exists([jid])?
+        {
+            return Err(Error::Invalid(
+                "스타일 이력에서 기준 화풍 이미지로 사용한 원본은 휴지통으로 옮길 수 없습니다.",
             ));
         }
         let dependent = tx
@@ -111,14 +93,14 @@ impl Studio {
             .optional()?;
         read.commit()?;
         // Hash outside the writer lock. A later trash cycle cannot be restored by this call.
-        let _original = verified(&self.original_path(pid, jid)?, &sha)?;
+        let _original = verified_image(&self.original_path(pid, jid)?, &sha)?;
         let _reference = if let Some((rid, digest)) = promoted {
             check_id(&rid)?;
             if digest != sha {
                 return Err(Error::Invalid("기준본과 원본의 기록이 다릅니다."));
             }
             let file = dir(self.folder(pid)?.join("refs"))?.join(format!("{rid}.png"));
-            Some(verified(&file, &sha)?)
+            Some(verified_image(&file, &sha)?)
         } else {
             None
         };

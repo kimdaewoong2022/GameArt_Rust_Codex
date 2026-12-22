@@ -23,6 +23,7 @@ fn main() -> Result<()> {
         "머리카락 색상을 붉게 바꿔 주세요.",
     ] {
         let plan=engine.plan_prompt(&project.id, Brief{
+            version: Some(project.version), project_style: true,
             model_id:model_id.clone(),brief:"해안 마을의 성인 등대지기 초상화를 기획해 주세요. 얼굴, 코트, 랜턴과 섬유 질감을 묘사하세요.".into(),
             locked:"은색 짧은 머리를 유지하고 이끼색 코트와 황동 랜턴을 그대로 두세요.".into(),
             changes:change.into(),trend_ids:vec![trend.id.clone()]

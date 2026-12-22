@@ -1,12 +1,13 @@
 use std::{
     fs::{self, File},
-    io::ErrorKind,
+    io::{self, ErrorKind, Read},
     path::{Path, PathBuf},
 };
 
+use sha2::{Digest, Sha256};
 use uuid::Uuid;
 
-use crate::{Error, Result};
+use crate::{Error, MAX_REFERENCE_PNG, Result};
 
 pub(super) fn id() -> String {
     Uuid::new_v4().to_string()
@@ -41,6 +42,27 @@ fn check_entry(path: &Path, directory: bool) -> Result<()> {
 
 pub(super) fn check_file(path: &Path) -> Result<()> {
     check_entry(path, false)
+}
+
+pub(super) fn verified_image(path: &Path, sha: &str) -> Result<File> {
+    check_file(path)?;
+    let mut options = File::options();
+    options.read(true);
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::OpenOptionsExt;
+        // Allow other readers, but keep the file stable until the database commit.
+        options.share_mode(1);
+    }
+    let mut file = options.open(path)?;
+    let mut hash = Sha256::new();
+    let count = io::copy(&mut file.by_ref().take(MAX_REFERENCE_PNG + 1), &mut hash)?;
+    if !(1..=MAX_REFERENCE_PNG).contains(&count) || format!("{:x}", hash.finalize()) != sha {
+        return Err(Error::Invalid(
+            "HASH_MISMATCH · 원본 또는 참조 이미지 사본이 변경되었습니다.",
+        ));
+    }
+    Ok(file)
 }
 
 pub(super) fn file_if_present(path: &Path) -> Result<()> {

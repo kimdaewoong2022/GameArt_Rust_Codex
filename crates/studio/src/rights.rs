@@ -147,14 +147,24 @@ fn sources(conn: &Connection, jid: &str) -> Result<Rights> {
     for (key, label) in MODELS {
         add(key.into(), label.into())?;
     }
-    // Only pixel ancestry forms a chain. A rejected draft contributes instructions,
-    // never its pixels. Its correction uses the same immutable source as the draft.
-    let mut cursor = Some(jid.to_owned());
+    // Traverse both content and style pixels, not a rejected draft's text-only
+    // feedback. A shared ancestor is valid, a cycle on the current path is not.
+    let mut stack = vec![(jid.to_owned(), false)];
+    let mut active = HashSet::new();
     let mut visited = HashSet::new();
-    while let Some(jid) = cursor {
-        if !visited.insert(jid.clone()) {
+    while let Some((jid, leaving)) = stack.pop() {
+        if leaving {
+            active.remove(&jid);
+            visited.insert(jid);
+            continue;
+        }
+        if visited.contains(&jid) {
+            continue;
+        }
+        if !active.insert(jid.clone()) {
             return Err(Error::Invalid("기준본 연결에 순환이 있습니다."));
         }
+        stack.push((jid.clone(), true));
         let j = job(conn, &jid)?;
         if j.trashed_at.is_some() {
             return Err(crate::trash::TRASHED);
@@ -185,27 +195,35 @@ fn sources(conn: &Connection, jid: &str) -> Result<Rights> {
             )?;
             add(format!("trend:{trend}"), format!("자료 · {url}"))?;
         }
-        if let Some(rid) = &j.reference_id {
+        if j.reference_id.is_none() && j.parent_job_id.is_some() {
+            return Err(Error::State);
+        }
+        for rid in j.reference_ids() {
             let reference = confirmed(conn, rid)?;
+            let content = Some(rid) == j.reference_id.as_deref();
             if revoked_copy(conn, &reference.sha256, Some(rid))? {
                 blockers.push(format!(
                     "{} · 동일한 참조 이미지의 사용 권리 철회",
                     reference.name
                 ));
             }
-            if reference.parent_job_id != j.parent_job_id {
+            if content && reference.parent_job_id != j.parent_job_id {
                 return Err(Error::Invalid("기준본 관계를 확인하세요."));
             }
-            if reference.parent_job_id.is_none() {
+            if let Some(parent) = reference.parent_job_id {
+                stack.push((parent, false));
+            } else {
+                let label = if content {
+                    "외부 참조"
+                } else {
+                    "화풍 참조"
+                };
                 add(
                     format!("reference:{rid}"),
-                    format!("외부 참조 · {}", reference.name),
+                    format!("{label} · {}", reference.name),
                 )?;
             }
-        } else if j.parent_job_id.is_some() {
-            return Err(Error::State);
         }
-        cursor = j.parent_job_id;
     }
     for source in &sources {
         let reason = match source.history.first() {

@@ -77,11 +77,28 @@ fn inventory(conn: &Connection) -> Result<BTreeMap<String, String>> {
         "PRAGMA foreign_key_check",
         "SELECT 1 FROM jobs j LEFT JOIN assets a ON a.job_id=j.id
          WHERE j.state='succeeded' AND a.id IS NULL",
+        "SELECT 1 FROM style_revisions s
+         LEFT JOIN reference_images i ON i.id=json_extract(s.input_json,'$.style.styleReferenceId')
+         LEFT JOIN reference_origins o ON o.reference_id=i.id
+         LEFT JOIN trashed_assets t ON t.job_id=o.parent_job_id
+         WHERE json_extract(s.input_json,'$.style.styleReferenceId') IS NOT NULL
+            AND (i.id IS NULL OR i.rights_confirmed!=1 OR t.job_id IS NOT NULL)",
+        "SELECT 1 FROM style_revisions s
+         JOIN reference_origins o ON o.reference_id=json_extract(s.input_json,'$.style.styleReferenceId')
+         JOIN jobs prior ON prior.id=o.parent_job_id
+         JOIN recipes r ON r.version=s.version AND json_extract(r.batch_json,'$.projectStyle')
+         JOIN jobs child ON child.batch_id=r.batch_id WHERE prior.rowid>=child.rowid",
         "SELECT 1 FROM recipes r LEFT JOIN lineage l ON l.batch_id=r.batch_id
          LEFT JOIN reference_origins o ON r.reference_id=o.reference_id
          WHERE l.parent_job_id IS NOT o.parent_job_id
             OR l.parent_job_id IS NOT json_extract(r.batch_json,'$.parentJobId')
             OR l.revision_of IS NOT json_extract(r.batch_json,'$.revisionOf')",
+        "SELECT 1 FROM recipes r JOIN jobs j ON j.batch_id=r.batch_id
+         LEFT JOIN character_checks c ON c.job_id=j.id
+         WHERE json_extract(r.batch_json,'$.identity') IS NOT NULL AND
+            (r.kind != 'character' OR r.reference_id IS NULL
+             OR r.reference_id IS NOT json_extract(r.batch_json,'$.identity.anchorId')
+             OR (r.mode='real' AND c.job_id IS NULL) OR c.retry_of IS NOT NULL)",
         "SELECT 1 FROM reference_origins o JOIN reference_images i ON i.id=o.reference_id
          JOIN assets a ON a.job_id=o.parent_job_id
          WHERE i.sha256 IS NOT json_extract(a.output_json,'$.sha256')
@@ -214,6 +231,22 @@ fn isolate_restored_project(conn: &Connection, bid: &str) -> Result<()> {
         error='RESTORED_QUEUE · 원본 프로젝트와의 중복 실행을 막기 위해 복원된 작업을 취소했습니다. 필요하면 설정을 재사용하세요.'
         WHERE state IN ('queued','submitting','submitted','running','saving','needs_review')
         AND NOT EXISTS (SELECT 1 FROM assets WHERE job_id=jobs.id)",[])?;
+    // A successful trial can be waiting for approval before its quality check.
+    // Such a check may schedule a new real job when the restored queue resumes.
+    conn.execute(
+        "UPDATE reduction_trials SET decision='keep' WHERE decision='pending'",
+        [],
+    )?;
+    // Local face comparison never submits more work. Leave it pending so
+    // it can run on the restored images when the user resumes the queue.
+    conn.execute(
+        "UPDATE character_checks SET verdict='수동 검수 필요 · 백업 복원 시 자동 재생성 보류'
+         WHERE verdict IS NULL AND job_id IN (
+             SELECT j.id FROM jobs j JOIN recipes r ON r.batch_id=j.batch_id
+             WHERE j.state='succeeded' AND json_extract(r.batch_json,'$.identity') IS NULL
+         )",
+        [],
+    )?;
     Ok(())
 }
 

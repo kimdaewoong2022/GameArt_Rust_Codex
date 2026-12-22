@@ -1,7 +1,111 @@
 //! Attempt-local remote identity, timing measurements and user reconciliation.
 use rusqlite::{Connection, OptionalExtension, TransactionBehavior::Immediate, params};
 
-use crate::{Batch, Error, Job, Progress, Result, Studio, id, now, queue::job};
+use crate::{
+    Batch, Error, Job, Progress, ReductionOffer, Result, Studio, id, now,
+    queue::{job, paused},
+};
+
+// Protect the whole reduction chain, including a grandchild being recovered by prompt ID.
+pub(super) fn ensure_no_trial(conn: &Connection, jid: &str) -> Result<()> {
+    if conn
+        .prepare(
+            "WITH family(id) AS (
+                 SELECT coalesce((SELECT root_id FROM reduction_trials WHERE job_id=?1),?1)
+             )
+             SELECT 1 FROM jobs j LEFT JOIN reduction_trials t ON t.job_id=j.id
+             WHERE coalesce(t.root_id,j.id)=(SELECT id FROM family)
+               AND (j.state NOT IN ('failed','cancelled','succeeded') OR t.decision='pending')",
+        )?
+        .exists([jid])?
+    {
+        return Err(Error::Invalid("이미 등록한 축소 작업을 확인하세요."));
+    }
+    Ok(())
+}
+
+// Only jobs that have never been attempted are eligible. Compare with the root
+// recipe even if a second OOM caused a smaller trial of the first trial.
+fn compatible_jobs(conn: &Connection, trial: &Job) -> Result<Vec<String>> {
+    let root: String = conn.query_row(
+        "SELECT root_id FROM reduction_trials WHERE job_id=?1",
+        [&trial.id],
+        |r| r.get(0),
+    )?;
+    let original = job(conn, &root)?;
+    let mut query = conn.prepare(
+        "SELECT j.id FROM jobs j
+         WHERE j.state='queued' AND j.attempt=0 AND
+         (j.batch_id=?1 OR j.batch_id IN (
+             SELECT batch_id FROM character_sets WHERE set_id=(
+                 SELECT set_id FROM character_sets WHERE batch_id=?1
+             )
+         ))",
+    )?;
+    let ids = query.query_map([&original.batch_id], |r| r.get::<_, String>(0))?;
+    let mut eligible = Vec::new();
+    for id in ids {
+        let peer = job(conn, &id?)?;
+        if (peer.width, peer.height) != (original.width, original.height)
+            || peer.version != original.version
+            || peer.low_memory != original.low_memory
+            || peer.reference_id != original.reference_id
+            || peer.style_reference_id != original.style_reference_id
+            || (peer.batch_id != original.batch_id && peer.seed != original.seed)
+            || (peer.face_mask.is_some() && trial.width != trial.height)
+        {
+            continue;
+        }
+        if !peer.rear_patches.is_empty() || peer.identity.is_some() {
+            let (w, h) = conn.query_row(
+                "SELECT width,height FROM reference_images WHERE id=?1",
+                [&peer.reference_id],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )?;
+            if !crate::rear_aspect_fits(w, h, trial.width, trial.height) {
+                continue;
+            }
+        }
+        eligible.push(peer.id);
+    }
+    Ok(eligible)
+}
+
+pub(super) fn offer_reduction(conn: &Connection, trial: &Job) -> Result<()> {
+    // A reduced job created before schema v8 has no recorded trial group.
+    if conn
+        .prepare("SELECT 1 FROM reduction_trials WHERE job_id=?1")?
+        .exists([&trial.id])?
+        && !compatible_jobs(conn, trial)?.is_empty()
+    {
+        conn.execute(
+            "UPDATE reduction_trials SET decision='pending' WHERE job_id=?1",
+            [&trial.id],
+        )?;
+        conn.execute("UPDATE projects SET paused=1", [])?;
+    }
+    Ok(())
+}
+
+pub(super) fn reduction_offer(conn: &Connection) -> Result<Option<ReductionOffer>> {
+    let pending: Option<String> = conn
+        .query_row(
+            "SELECT t.job_id FROM reduction_trials t JOIN jobs j ON j.id=t.job_id
+         WHERE t.decision='pending' AND j.state='succeeded'",
+            [],
+            |r| r.get(0),
+        )
+        .optional()?;
+    let Some(id) = pending else { return Ok(None) };
+    let trial = job(conn, &id)?;
+    let count = compatible_jobs(conn, &trial)?.len();
+    Ok((count > 0).then_some(ReductionOffer {
+        job_id: id,
+        width: trial.width,
+        height: trial.height,
+        count,
+    }))
+}
 
 pub(super) fn persist_prompt(
     conn: &Connection,
@@ -44,7 +148,7 @@ impl Studio {
         if let Some(source) = &j.revision_of {
             crate::trash::ensure_visible(&tx, source)?;
         }
-        if let Some(rid) = &j.reference_id {
+        for rid in j.reference_ids() {
             self.checked_reference(&tx, pid, rid)?;
         }
         persist_prompt(&tx, &j, prompt_id, port)?;
@@ -180,16 +284,18 @@ impl Studio {
     }
 
     pub fn reduced_job(&self, pid: &str, jid: &str, width: u32, height: u32) -> Result<Job> {
-        let conn = self.connection(pid)?;
-        let j = job(&conn, jid)?;
-        let json: String = conn.query_row(
+        let mut conn = self.connection(pid)?;
+        let tx = conn.transaction_with_behavior(Immediate)?;
+        let j = job(&tx, jid)?;
+        let json: String = tx.query_row(
             "SELECT batch_json FROM recipes WHERE batch_id=?1",
             [j.batch_id],
             |r| r.get(0),
         )?;
         let original: Batch = serde_json::from_str(&json)?;
         let batch_id = id();
-        self.insert_batch(
+        self.write_batch(
+            &tx,
             pid,
             Batch {
                 batch_id: batch_id.clone(),
@@ -207,9 +313,49 @@ impl Studio {
             Some(jid),
         )?;
         let new_id: String =
-            conn.query_row("SELECT id FROM jobs WHERE batch_id=?1", [batch_id], |r| {
+            tx.query_row("SELECT id FROM jobs WHERE batch_id=?1", [batch_id], |r| {
                 r.get(0)
             })?;
-        job(&conn, &new_id)
+        let trial = job(&tx, &new_id)?;
+        if trial.prompt != j.prompt {
+            return Err(Error::Invalid(
+                "원본 작업의 프롬프트가 변경되었습니다. 새 작업으로 등록하세요.",
+            ));
+        }
+        tx.commit()?;
+        Ok(trial)
+    }
+
+    /// Record the choice atomically. Resuming the queue is a separate user action.
+    pub fn resolve_reduction(&self, pid: &str, jid: &str, apply: bool) -> Result<()> {
+        let mut conn = self.connection(pid)?;
+        let tx = conn.transaction_with_behavior(Immediate)?;
+        if !paused(&tx)?
+            || !tx
+                .prepare(
+                    "SELECT 1 FROM reduction_trials t JOIN jobs j ON j.id=t.job_id
+             WHERE j.id=?1 AND t.decision='pending' AND j.state='succeeded'",
+                )?
+                .exists([jid])?
+        {
+            return Err(Error::State);
+        }
+        if apply {
+            let trial = job(&tx, jid)?;
+            for id in compatible_jobs(&tx, &trial)? {
+                tx.execute(
+                    "INSERT INTO reduction_sizes(job_id,trial_id,width,height) VALUES(?1,?2,?3,?4)
+                     ON CONFLICT(job_id) DO UPDATE SET trial_id=?2,width=?3,height=?4",
+                    params![id, jid, trial.width, trial.height],
+                )?;
+                tx.execute("UPDATE jobs SET sequence=sequence+1 WHERE id=?1", [id])?;
+            }
+        }
+        tx.execute(
+            "UPDATE reduction_trials SET decision=?1 WHERE job_id=?2",
+            params![if apply { "apply" } else { "keep" }, jid],
+        )?;
+        tx.commit()?;
+        Ok(())
     }
 }

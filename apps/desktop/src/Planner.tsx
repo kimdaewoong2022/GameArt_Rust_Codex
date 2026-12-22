@@ -1,14 +1,15 @@
 import * as Dialog from "@radix-ui/react-dialog";
 import { useEffect, useState } from "react";
 import { BookOpenText, Check, LoaderCircle, Plus, RefreshCw, WandSparkles, X } from "lucide-react";
-import { api, type Brief, type Plan, type Trend, type TrendInput } from "./api";
+import { api, type Brief, type Plan, type Style, type Trend, type TrendInput } from "./api";
 import { timestamp, type Draft } from "./plan";
+import { styleWarning } from "./prompt/compose";
 import "./planner.css";
 
 interface PlannerProps {
   projectId: string;
   draft: Draft;
-  previousVersion?: boolean;
+  style?: Style;
   apply: (patch: Partial<Draft>) => void;
 }
 
@@ -63,12 +64,13 @@ export function sourceText(draft: Draft, trends: Trend[]) {
   return text.trim();
 }
 
-function PlanningDialog({ projectId, draft, previousVersion, apply }: PlannerProps) {
+function PlanningDialog({ projectId, draft, style, apply }: PlannerProps) {
   const [trends, setTrends] = useState<Trend[]>();
   const [creating, setCreating] = useState(false);
   const [filter, setFilter] = useState<"recent" | "all">("recent");
   const [models, setModels] = useState<string[]>([]);
   const [brief, setBrief] = useState<Brief>({
+    version: draft.version, projectStyle: !!draft.projectStyle,
     modelId: "", brief: "", locked: Object.entries(draft.locks ?? {}).map(([key, value]) => key + "=" + value).join("\n"),
     changes: "", trendIds: draft.trendIds ?? [],
   });
@@ -98,6 +100,7 @@ function PlanningDialog({ projectId, draft, previousVersion, apply }: PlannerPro
   const manual = selectionChanged ? [sourcePrompt.trim(), ...selected.map(t => t.features)]
     .filter(Boolean).join("\n") : draft.prompt;
   const prompt = plan?.promptEn ?? manual;
+  const warning = styleWarning(prompt, style);
   const invalid = !!plan?.conflicts.length || [...prompt].length > 4000 || selected.length !== brief.trendIds.length;
   const visible = (trends ?? []).filter(t => filter === "all" || recent(t) || brief.trendIds.includes(t.id));
   const modelRequest = () => act(async () => {
@@ -150,13 +153,13 @@ function PlanningDialog({ projectId, draft, previousVersion, apply }: PlannerPro
         <div className="stack">
           <div className="row">
             <h3>한국어 기획 <small>LM Studio · 선택 사항</small></h3>
-            <button className="text-link" disabled={previousVersion} onClick={modelRequest}><RefreshCw />모델 조회</button>
+            <button className="text-link" onClick={modelRequest}><RefreshCw />모델 조회</button>
           </div>
-          {previousVersion && <p className="warn">모델 기획은 최신 프로젝트 스타일을 사용합니다. 작업실에서 버전을 변경한 뒤 다시 열어 주세요.</p>}
+          {draft.projectStyle && <p>선택한 스타일 v{draft.version}을 사용합니다. 설정한 항목은 작업실에서 자동 적용됩니다.</p>}
           {!!models.length && <select aria-label="사용할 모델" value={brief.modelId} onChange={e => edit({ modelId: e.target.value })}>
             {models.map(id => <option key={id}>{id}</option>)}
           </select>}
-          {draft.referenceId && <p>기획 모델에는 참조 이미지를 보내지 않습니다. 유지할 요소와 바꿀 부분을 글로 설명하세요.</p>}
+          {(draft.referenceId || style?.styleReferenceId) && <p>기획 모델에는 참조 이미지를 보내지 않습니다. 유지할 요소와 바꿀 부분을 글로 설명하세요.</p>}
           <label>장면 설명<textarea value={brief.brief} maxLength={4000} placeholder="예) 비를 피하는 등대지기의 전신"
             onChange={e => edit({ brief: e.target.value })} /></label>
           <div className="form-grid">
@@ -176,6 +179,7 @@ function PlanningDialog({ projectId, draft, previousVersion, apply }: PlannerPro
             <small>선택한 자료 {selected.length}개 중 {plan.trendIds.length}개 반영</small>
           </>}
           <p className="readable">{prompt || "빈 프롬프트"}</p>
+          {warning && <p className="warn" role="status">{warning}</p>}
           {[...prompt].length > 4000 && <p className="warn">4,000자 이하로 조정하세요.</p>}
         </div>
       </fieldset>

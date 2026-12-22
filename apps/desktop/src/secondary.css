@@ -28,6 +28,17 @@
 .check-row p { margin-top: 3px; }
 
 /* Queue and generated images */
+.queue-tools, .queue-tools > .flex, .queue-pages { flex-wrap: wrap; }
+.queue-pages {
+  position: sticky; top: 0; z-index: 1; padding: 10px var(--space);
+  background: var(--panel); border-bottom: 1px solid var(--line); border-radius: 16px 16px 0 0;
+  font-size: 13px; color: var(--sub); font-variant-numeric: tabular-nums;
+}
+.queue-pages select { width: auto; height: 33px; padding: 5px 9px; font-size: inherit; }
+.page-links { gap: 4px; }
+.page-links button { font-size: inherit; padding: 5px 8px; min-width: 33px; gap: 3px; color: #d0d0dd; }
+.page-links button[aria-current] { color: #c7baff; border-color: #8374bc; background: #332e49; }
+.page-links svg { width: 15px; height: 15px; }
 .job { padding: 19px var(--space); }
 .job + .job { border-top: 1px solid var(--line); }
 .job-row { display: grid; grid-template-columns: 1.4fr 1.15fr .68fr 135px; gap: 12px; align-items: center; }

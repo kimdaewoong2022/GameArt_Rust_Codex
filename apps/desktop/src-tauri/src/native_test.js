@@ -1,6 +1,8 @@
 // Runs only inside the opt-in Rust test with a temporary app data directory.
 window.addEventListener("DOMContentLoaded", async () => {
   const gpu = /*GPU*/false;
+  const ideas = /*IDEAS*/false;
+  let ideaSeconds = "";
   const reference = "/*REFERENCE*/";
   const query = selector => document.querySelector(selector);
   const button = text => Array.from(document.querySelectorAll("button:enabled"))
@@ -23,12 +25,90 @@ window.addEventListener("DOMContentLoaded", async () => {
     fill(await wait("welcome", () => query(".project-form input")), "WebView 한글 시험");
     await click("프로젝트 만들기");
     await click("프로젝트 설정");
+    let style = "";
+    if (!gpu) {
+      const field = await wait("project technique", () => query(".project-form select:enabled"));
+      const gouache = Array.from(field.options).find(option => option.text === "과슈 일러스트");
+      if (!gouache?.value) throw new Error("missing gouache preset");
+      field.value = gouache.value;
+      field.dispatchEvent(new Event("change", { bubbles: true }));
+      style = "\nArt style: " + gouache.value;
+    }
     await click("스타일 v2 저장");
     await click("프로젝트 설정");
     await click("스타일 이력");
     await wait("style history", () => query('[role=dialog] select')?.options.length === 2);
     query('[role=dialog] [aria-label=닫기]').click();
     await click("작업실");
+    if (!gpu) {
+      await click("자동 편집기");
+      const editor = await wait("prompt editor", () => query('[role=dialog].prompt-editor'));
+      if (editor.scrollWidth > editor.clientWidth + 2) throw new Error("prompt editor horizontal overflow");
+      if (query("#pick-style") || !editor.querySelector(".prompt-reserved")?.textContent.includes("과슈 일러스트")) {
+        throw new Error("project technique is not locked");
+      }
+      let selectedPrompt;
+      if (ideas) {
+        await click("로컬 LLM");
+        const planner = () => query('.idea-panel select[aria-label="로컬 기획 모델"]:enabled');
+        const model = await wait("local planner", () => planner()?.value);
+        if (!["gameart-planner", "gameart-gpu-qwen3-4b"].includes(model)) throw new Error("test planner unavailable");
+        const plannerGpu = model === "gameart-gpu-qwen3-4b";
+        const count = plannerGpu ? 6 : 2;
+        if (plannerGpu) {
+          if (query(".idea-gpu input")?.checked !== false) throw new Error("cache clearing must require opt-in");
+          const counts = await wait("candidate count controls", () => query('.idea-panel [aria-label="후보 수"]'));
+          const six = Array.from(counts.querySelectorAll("button")).find(el => el.textContent.trim() === "6개");
+          if (!six) throw new Error("missing six-candidate option");
+          six.click();
+          await wait("six candidates selected", () => six.getAttribute("aria-pressed") === "true");
+        }
+        fill(query('.idea-panel input[maxlength="150"]'), "구름을 수확하는 공중 농장 경영 게임");
+        await click("캐릭터 후보 " + count + "개 받기");
+        let previewed = 0;
+        const choices = await wait("completed local concepts", () => {
+          const problem = query(".idea-panel [role=alert]");
+          if (problem) throw new Error("planner failed " + problem.textContent);
+          // Progress can show partial batches while the model selector is still disabled.
+          const options = Array.from(document.querySelectorAll(".idea-choice"));
+          if (!planner()) {
+            if (options.length && options.length < count) previewed = options.length;
+            return;
+          }
+          if (!query(".idea-results small")?.textContent.includes("생성 시간")) return;
+          return options.length >= count && options.every(choice => !choice.disabled) && options;
+        }, 320000);
+        if (choices.length !== count) throw new Error("incorrect number of local concepts");
+        if (count > 2 && !previewed) throw new Error("missing early candidate batches");
+        const titles = choices.map(choice => choice.querySelector("strong")?.textContent.trim());
+        if (titles.some(title => !title) || new Set(titles).size !== count) throw new Error("empty or duplicate title");
+        const elapsed = query(".idea-results small").textContent;
+        ideaSeconds = " planner_gpu=" + plannerGpu + " candidates=" + count + " previewed=" + previewed + " " + elapsed;
+        const index = plannerGpu ? count - 1 : 0;
+        choices[index].click();
+        await wait("chosen concept", () => query(".idea-selected strong")?.textContent.trim() === titles[index]);
+        selectedPrompt = query(".prompt-text").textContent.trim();
+        await click("직접 조합");
+        await wait("editable model fields", () => query("#pick-role")?.selectedOptions[0]?.text.startsWith("✦"));
+      }
+      await click("프롬프트 적용");
+      await wait("prompt applied", () => !editor.isConnected && query("#prompt")?.value.trim());
+      const prompt = query("#prompt").value.trim();
+      if (ideas && prompt !== selectedPrompt) throw new Error("selected concept changed on apply");
+      if (!/[a-z]{3,}/i.test(prompt) || /[가-힣]/.test(prompt)) throw new Error("expected English prompt");
+      // The editor supplies the subject. Rust adds the project technique once for both kinds.
+      if (prompt.includes(style.trim())) throw new Error("style duplicated in editor");
+      await wait("character style", () => query(".combo details p")?.textContent === prompt + style);
+      await click("배경");
+      await wait("background draft", () => query(".segmented.large [aria-pressed=true]")?.textContent === "배경");
+      const place = "An empty harbor with a clear walking path.";
+      fill(query("#prompt"), place);
+      await wait("background style", () => query(".combo details p")?.textContent === place + style);
+      await click("캐릭터");
+      await wait("character draft restored", () => query("#prompt")?.value === prompt);
+      fill(query("#prompt"), "");
+      await wait("empty prompt", () => !query("#prompt").value && !query(".combo"));
+    }
     const fileInput = await wait("reference", () => query("#reference"));
     const canvas = document.createElement("canvas");
     canvas.width = canvas.height = 512;
@@ -145,6 +225,29 @@ window.addEventListener("DOMContentLoaded", async () => {
       document.title = "QA:PASS automatic jobs=" + count + " retries=" + retries;
       return;
     }
+    if (!gpu) {
+      await click("포즈 변경");
+      await wait("dual reference preview", () => query(".identity-editor .portrait-preview svg") &&
+        query(".combo details p")?.textContent.includes("Image 2 is a close-up"));
+      await click("달리기");
+      await wait("two poses", () => document.querySelectorAll(".combo").length === 2 &&
+        Array.from(document.querySelectorAll(".combo details p")).every(p => p.textContent.endsWith(style)));
+      await click("의상 변경");
+      await wait("outfit region editor", () => query(".identity-editor .rear-patches"));
+      fill(query("#prompt"), "Dress the character in a navy coat.");
+      await wait("outfit preview", () => document.querySelectorAll(".combo").length === 1 &&
+        query(".combo details p")?.textContent.includes("Change only the clothes."));
+      await click("표정 변경");
+      await wait("three expressions on the current outfit", () =>
+        document.querySelectorAll(".combo").length === 3 &&
+        Array.from(document.querySelectorAll(".combo details p")).every(p =>
+          !p.textContent.includes("navy coat") && !p.textContent.includes("Image 2 is a close-up")));
+      const panel = query(".identity-editor");
+      if (panel.scrollWidth > panel.clientWidth + 2) throw new Error("identity editor horizontal overflow");
+      await click("일반 편집");
+      await wait("leave identity mode", () => !query(".identity-editor .portrait-preview"));
+      fill(query("#prompt"), "");
+    }
     await click("표정 3종");
     const crop = await wait("portrait control", () => query(".portrait-frame input[type=checkbox]:enabled"));
     if (!crop.checked) crop.click();
@@ -170,7 +273,10 @@ window.addEventListener("DOMContentLoaded", async () => {
         query(".content")?.textContent.includes("서버 대기"), 30000);
     } else {
       await wait("disconnected diagnosis", () => query(".engine small.warn"), 55000);
-      await click("시뮬레이션 시작");
+      await click("저메모리");
+      await wait("low memory profile", () => query(".memory-mode")?.textContent.includes("624×912"));
+      fill(query('.generation-fields input[max="100"]'), "13");
+      await click("13건 시뮬레이션 시작");
     }
     const pause = await wait("queue", () => button("다음 작업부터 일시정지"));
     const before = performance.now();
@@ -181,6 +287,35 @@ window.addEventListener("DOMContentLoaded", async () => {
     await click("대기열 재개");
     const state = gpu ? "생성 완료" : "시험 완료";
     await wait(state, () => query(".content")?.textContent.includes(state), 30000);
+    if (!gpu) {
+      await wait("all simulations", () => button("완료 13"), 30000);
+      if (!query(".job")?.textContent.includes("저메모리")) throw new Error("lost job memory profile");
+      const content = query(".content");
+      const rows = () => document.querySelectorAll(".job").length;
+      if (rows() !== 12) throw new Error("incorrect first page size");
+      content.scrollTop = content.scrollHeight;
+      const next = query('[aria-label="다음 페이지"]');
+      if (next.getBoundingClientRect().top < 0) throw new Error("page controls scrolled out of view");
+      next.click();
+      await wait("last queue page", () => rows() === 1 && next.disabled && content.scrollTop === 0);
+      await click("완료 13");
+      await wait("filter resets queue page", () => rows() === 12 && query('[aria-label="이전 페이지"]').disabled);
+      await click("환경 점검");
+      await wait("offline hardware report", () => query(".devices")?.textContent.includes("로컬 RAM"));
+      if (!query(".gpu-trials .primary:disabled") || !query(".devices")?.textContent.includes("시뮬레이션")) {
+        throw new Error("offline diagnostics must leave real trials disabled");
+      }
+      if (query(".diagnostic").scrollWidth > query(".diagnostic").clientWidth + 2) {
+        throw new Error("diagnostics horizontal overflow");
+      }
+      const devices = query(".devices");
+      query('.diagnostic input[type="checkbox"]').click();
+      document.querySelectorAll('.diagnostic input[type="checkbox"]')[1].click();
+      await click("저장하고 다시 점검");
+      await wait("dedicated settings rechecked", () => !devices.isConnected &&
+        query(".devices")?.textContent.includes("전용 설정") && query(".gpu-trials .primary:disabled") &&
+        query(".gpu-trials .tag")?.textContent.includes("저메모리"), 55000);
+    }
     if (gpu) {
       await click("이미지 검수");
       await wait("gallery", () => query(".tile img")?.naturalWidth > 0);
@@ -201,11 +336,29 @@ window.addEventListener("DOMContentLoaded", async () => {
         query('[data-gallery="active"]')?.textContent.includes("1") && query('[data-gallery="active"]'))).click();
       await wait("restored original", () => query(".tile img")?.naturalWidth > 0 && query(".tile img").src === original);
     }
+    if (!gpu) {
+      // The existing character has a subject reference, the background has none.
+      // Adding one project image must keep those two draft roles distinct.
+      await click("프로젝트 설정");
+      const picker = await wait("style library", () => query('.project-form select[aria-label="기준 화풍 이미지"]'));
+      picker.value = Array.from(picker.options).find(o => o.text.includes("참조 시험.png")).value;
+      picker.dispatchEvent(new Event("change", { bubbles: true }));
+      await wait("style thumbnail", () => query('.project-form img[alt="기준 화풍 이미지"]')?.naturalWidth > 0);
+      await click("스타일 v3 저장");
+      const styleLoaded = () => query('.style-reference img[alt="기준 화풍 이미지"]')?.naturalWidth > 0;
+      const styled = n => {
+        const text = query(".combo details p")?.textContent || "";
+        return styleLoaded() && text.includes(n) && text.endsWith(style) && text.split("brushwork").length === 2;
+      };
+      await wait("style and subject", () => styled("Use Image 2 only") && query('[alt="선택한 참조 이미지"]')?.naturalWidth > 0);
+      await click("배경");
+      await wait("style only", () => styled("art style of Image 1") && !query('[alt="선택한 참조 이미지"]'));
+    }
     await click("백업·복원");
     await click("현재 프로젝트 백업");
     await click("새 프로젝트로 복원");
     await wait("restore", () => query(".project-picker select")?.options.length === 2);
-    document.title = "QA:PASS gpu=" + gpu + " pause_ms=" + latency;
+    document.title = "QA:PASS gpu=" + gpu + " ideas=" + ideas + " pause_ms=" + latency + ideaSeconds;
   } catch (error) {
     document.title = "QA:FAIL " + String(error).slice(0, 400);
   }

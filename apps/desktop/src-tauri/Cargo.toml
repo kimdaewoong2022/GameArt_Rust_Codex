@@ -1,8 +1,9 @@
 [package]
 name = "gameart"
 edition = "2024"
-version = "0.5.2"
+version = "0.5.4"
 publish = false
+license = "MIT"
 
 [build-dependencies]
 tauri-build = { version = "2", features = [] }

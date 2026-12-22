@@ -1,4 +1,4 @@
-//! Optional local smoke test. Default invocation is diagnostic only.
+//! Optional local smoke test. Without an explicit data path all results are temporary.
 use anyhow::{Context, Result, ensure};
 use base64::{Engine as _, engine::general_purpose::STANDARD};
 use gameart_engine::{Engine, edit_graph_hash, import_reference};
@@ -15,32 +15,35 @@ fn main() -> Result<()> {
         ),
         "지원하지 않는 시험 모드"
     );
-    let base = std::env::args_os().nth(2).map(PathBuf::from).unwrap_or(
-        dirs::data_local_dir()
-            .context("앱 데이터 위치 없음")?
-            .join("studio.gameart.klein"),
-    );
+    let temp;
+    let base = if let Some(path) = std::env::args_os().nth(2) {
+        PathBuf::from(path)
+    } else {
+        temp = tempfile::tempdir()?;
+        temp.path().to_owned()
+    };
     let engine = Engine::open(&base)?;
-    let start = Instant::now();
-    let report = engine.diagnose(engine.settings())?;
-    for check in &report.checks {
-        println!("{} {} · {}", check.status, check.name, check.detail);
-    }
-    println!("{} · {:.1}s", report.status, start.elapsed().as_secs_f64());
-    if mode.is_empty() {
-        return Ok(());
-    }
     let simulate = mode == "--simulate";
     let edit = mode == "--edit";
-    ensure!(
-        simulate
-            || if edit {
+    if !simulate {
+        let start = Instant::now();
+        let report = engine.diagnose(engine.settings())?;
+        for check in &report.checks {
+            println!("{} {} · {}", check.status, check.name, check.detail);
+        }
+        println!("{} · {:.1}s", report.status, start.elapsed().as_secs_f64());
+        if mode.is_empty() {
+            return Ok(());
+        }
+        ensure!(
+            if edit {
                 report.edit_ready
             } else {
                 report.ready
             },
-        "실제 생성 환경이 준비되지 않았습니다."
-    );
+            "실제 생성 환경이 준비되지 않았습니다."
+        );
+    }
     let studio = &engine.studio;
     let project = studio.create_project(ProjectInput {
         name: if edit {
@@ -53,6 +56,8 @@ fn main() -> Result<()> {
         genre: "탐험 어드벤처".into(),
         aspect: "16:9".into(),
         style: Style {
+            style_reference_id: None,
+            technique: String::new(),
             palette: "이끼색, 황동, 새벽빛".into(),
             line: "가는 잉크선".into(),
             detail: "수채 과슈".into(),
@@ -99,7 +104,12 @@ fn main() -> Result<()> {
             job.state,
             now.elapsed().as_secs_f64()
         );
-        if !simulate {
+        if simulate {
+            ensure!(
+                job.state == "simulated" && job.output.is_none(),
+                "시뮬레이션 상태 오류"
+            );
+        } else {
             let output = job.output.as_ref().context("출력 없음")?;
             println!(
                 "{} · {} · {} · {}",

@@ -1,6 +1,7 @@
 //! Game Art Studio의 프로젝트와 영속 작업 대기열.
 mod backup;
 mod character;
+mod identity;
 mod lineage;
 mod model;
 mod monitoring;
@@ -9,9 +10,11 @@ mod publication;
 mod queue;
 mod references;
 mod rights;
+mod style;
 mod trash;
 
 use std::{
+    collections::BTreeMap,
     fs::{self, File},
     path::{Path, PathBuf},
     time::{Duration, SystemTime, UNIX_EPOCH},
@@ -44,6 +47,7 @@ const MIGRATIONS: &[&str] = &[
     include_str!("../../../migrations/005_production.sql"),
     include_str!("../../../migrations/006_asset_trash.sql"),
     include_str!("../../../migrations/007_character_checks.sql"),
+    include_str!("../../../migrations/008_reduction_trials.sql"),
 ];
 
 pub type Result<T> = std::result::Result<T, Error>;
@@ -52,8 +56,14 @@ pub type Result<T> = std::result::Result<T, Error>;
 pub enum Error {
     #[error("{0}")]
     Invalid(&'static str),
+    #[error(
+        "프로젝트 스타일의 {0} 항목과 중복되거나 충돌합니다. 직접 입력한 해당 문구를 확인하세요."
+    )]
+    StyleConflict(&'static str),
     #[error("이미 다른 작업실이 이 폴더를 사용 중입니다.")]
     Locked,
+    #[error("지원하지 않는 프로젝트 DB 버전({0})입니다. 이 버전을 지원하는 앱으로 여세요.")]
+    UnsupportedSchema(i64),
     #[error("프로젝트 경로가 안전하지 않습니다. 링크와 외부 경로를 확인하세요.")]
     UnsafePath,
     #[error("이미 처리된 작업이거나 현재 상태에서 허용되지 않는 요청입니다.")]
@@ -95,31 +105,38 @@ fn now() -> u64 {
         .as_millis() as u64
 }
 
-fn connect(folder: &Path, new: bool) -> Result<Connection> {
+fn database_path(folder: &Path, new: bool) -> Result<PathBuf> {
     let path = folder.join("project.sqlite");
-    let mut flags = OpenFlags::SQLITE_OPEN_READ_WRITE | OpenFlags::SQLITE_OPEN_NOFOLLOW;
-    if new {
-        flags |= OpenFlags::SQLITE_OPEN_CREATE;
-    } else {
+    if !new {
         check_file(&path)?;
     }
     for suffix in ["-wal", "-shm", "-journal"] {
         file_if_present(&folder.join(format!("project.sqlite{suffix}")))?;
     }
-    let conn = Connection::open_with_flags(path, flags)?;
+    Ok(path)
+}
+
+fn schema_version(conn: &Connection) -> Result<usize> {
+    let version = conn.pragma_query_value(None, "user_version", |r| r.get::<_, i64>(0))?;
+    if !(1..=MIGRATIONS.len() as i64).contains(&version) {
+        return Err(Error::UnsupportedSchema(version));
+    }
+    Ok(version as usize)
+}
+
+fn connect(folder: &Path, new: bool) -> Result<Connection> {
+    let mut flags = OpenFlags::SQLITE_OPEN_READ_WRITE | OpenFlags::SQLITE_OPEN_NOFOLLOW;
+    if new {
+        flags |= OpenFlags::SQLITE_OPEN_CREATE;
+    }
+    let conn = Connection::open_with_flags(database_path(folder, new)?, flags)?;
     conn.busy_timeout(Duration::from_secs(3))?;
     conn.pragma_update(None, "foreign_keys", true)?;
     conn.pragma_update(None, "trusted_schema", false)?;
     if new {
         conn.pragma_update(None, "journal_mode", "WAL")?;
-    } else if !(1..=MIGRATIONS.len()).contains(&conn.pragma_query_value(
-        None,
-        "user_version",
-        |r| r.get::<_, usize>(0),
-    )?) {
-        return Err(Error::Invalid(
-            "지원하지 않는 프로젝트 데이터베이스 버전입니다.",
-        ));
+    } else {
+        schema_version(&conn)?;
     }
     Ok(conn)
 }
@@ -165,20 +182,51 @@ fn append_style(conn: &Connection, pid: &str, input: &ProjectInput) -> Result<Pr
 pub struct Studio {
     base: PathBuf,
     _owner: File,
+    unsupported: BTreeMap<String, i64>,
 }
 
 impl Studio {
+    pub const SCHEMA_VERSION: usize = MIGRATIONS.len();
+
+    pub fn unsupported_projects(&self) -> &BTreeMap<String, i64> {
+        &self.unsupported
+    }
+
     pub fn open(base: &Path) -> Result<Self> {
         let owner = lock_root(base)?;
-        let studio = Self {
+        let mut studio = Self {
             base: base.canonicalize()?,
             _owner: owner,
+            unsupported: BTreeMap::new(),
         };
         for pid in studio.project_ids()? {
+            // Never open a newer project's DB for writing, even for WAL recovery.
+            let probe = Connection::open_with_flags(
+                database_path(&studio.folder(&pid)?, false)?,
+                OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NOFOLLOW,
+            )?;
+            match schema_version(&probe) {
+                Err(Error::UnsupportedSchema(version)) => {
+                    studio.unsupported.insert(pid, version);
+                    continue;
+                }
+                result => {
+                    result?;
+                }
+            }
+            drop(probe);
             let mut conn = studio.connection(&pid)?;
-            let version =
-                conn.pragma_query_value(None, "user_version", |r| r.get::<_, usize>(0))?;
+            let version = schema_version(&conn)?;
             if version < MIGRATIONS.len() {
+                // Keep a consistent pre-migration DB including WAL changes. Never
+                // replace an earlier snapshot or include it in an asset export.
+                let snapshot = tempfile::Builder::new()
+                    .prefix(&format!("before-v{version}-"))
+                    .suffix(".sqlite")
+                    .tempfile_in(studio.folder(&pid)?)?;
+                conn.backup(rusqlite::MAIN_DB, snapshot.path(), None)?;
+                snapshot.as_file().sync_all()?;
+                snapshot.keep().map_err(|e| e.error)?;
                 let tx = conn.transaction_with_behavior(Immediate)?;
                 for migration in &MIGRATIONS[version..] {
                     tx.execute_batch(migration)?;
@@ -194,7 +242,10 @@ impl Studio {
         let mut ids = Vec::new();
         for entry in fs::read_dir(&self.base)? {
             let name = entry?.file_name();
-            if let Some(s) = name.to_str().filter(|s| check_id(s).is_ok()) {
+            if let Some(s) = name
+                .to_str()
+                .filter(|s| check_id(s).is_ok() && !self.unsupported.contains_key(*s))
+            {
                 ids.push(s.to_owned());
             }
         }
@@ -204,6 +255,9 @@ impl Studio {
 
     fn folder(&self, pid: &str) -> Result<PathBuf> {
         check_id(pid)?;
+        if let Some(&version) = self.unsupported.get(pid) {
+            return Err(Error::UnsupportedSchema(version));
+        }
         dir(self.base.join(pid))
     }
 
@@ -226,6 +280,11 @@ impl Studio {
 
     pub fn create_project(&self, input: ProjectInput) -> Result<Project> {
         input.validate()?;
+        if input.style.style_reference_id.is_some() {
+            return Err(Error::Invalid(
+                "프로젝트를 만든 후 기준 화풍 이미지를 등록하세요.",
+            ));
+        }
         let pid = id();
         // Publish the directory only after all files and the initial revision are committed.
         let pending = self.base.join(format!(".new-{pid}"));
@@ -253,6 +312,15 @@ impl Studio {
         input.validate()?;
         let mut conn = self.connection(pid)?;
         let tx = conn.transaction_with_behavior(Immediate)?;
+        let _image = if let Some(rid) = &input.style.style_reference_id {
+            let path = self.checked_reference(&tx, pid, rid)?;
+            Some(paths::verified_image(
+                &path,
+                &references::confirmed(&tx, rid)?.sha256,
+            )?)
+        } else {
+            None
+        };
         tx.execute(
             "UPDATE projects SET active_version=active_version+1 WHERE id=?1",
             [pid],

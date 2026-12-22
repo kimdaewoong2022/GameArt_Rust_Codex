@@ -400,13 +400,21 @@ fn rear_patches_persist_only_for_rear_jobs_across_reopen_retry_and_reduction() {
     studio.fail(&pid, &front.id, "GPU_OOM", false).unwrap();
     let smaller = studio.reduced_job(&pid, &front.id, 768, 576).unwrap();
     assert!(!smaller.mirror_rear && smaller.rear_patches.is_empty());
+    studio.pause_queue(&pid, false).unwrap();
+    assert_eq!(finish_next(&studio, &pid).id, smaller.id);
+    studio.resolve_reduction(&pid, &smaller.id, false).unwrap();
+    studio.pause_queue(&pid, false).unwrap();
     let rear = claim(&studio, &pid);
+    assert_eq!((rear.width, rear.height), (1024, 768));
     assert_eq!(rear.rear_patches, patches);
     studio.fail(&pid, &rear.id, "GPU_OOM", false).unwrap();
     assert!(studio.reduced_job(&pid, &rear.id, 768, 768).is_err());
     let smaller = studio.reduced_job(&pid, &rear.id, 768, 576).unwrap();
     assert_eq!(smaller.rear_patches, patches);
+    assert!(studio.retry_job(&pid, &rear.id).is_err());
+    studio.cancel_job(&pid, &smaller.id).unwrap();
     studio.retry_job(&pid, &rear.id).unwrap();
+    studio.pause_queue(&pid, false).unwrap();
     assert_eq!(claim(&studio, &pid).rear_patches, patches);
 }
 

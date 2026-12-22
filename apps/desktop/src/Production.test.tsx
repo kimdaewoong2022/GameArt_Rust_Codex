@@ -65,24 +65,95 @@ describe("project and immutable lineage", () => {
   });
 });
 
-describe("reconciliation and recovery controls", () => {
+describe("queue controls", () => {
+  const queue = (jobs: Job[]) => <Queue snapshot={{ ...snapshot, jobs }} open={vi.fn()} reuse={vi.fn()}
+    workshop={vi.fn()} move={vi.fn()} busy={false} perform={run => void run()} />;
+
+  it.each([true, false])("asks about remaining compatible work without automatic resume (%s)", apply => {
+    vi.spyOn(api, "resolveReduction").mockResolvedValue(snapshot);
+    vi.spyOn(api, "pause").mockResolvedValue(snapshot);
+    const reductionOffer = { jobId: "trial", width: 624, height: 912, count: 2 };
+    render(<Queue snapshot={{ ...snapshot, paused: true, reductionOffer }} open={vi.fn()} reuse={vi.fn()}
+      workshop={vi.fn()} move={vi.fn()} busy={false} perform={run => void run()} />);
+    screen.getByText(/축소 시험 저장 완료 .*624×912/);
+    fireEvent.click(button("대기열 재개"));
+    expect(api.resolveReduction).not.toHaveBeenCalled();
+    fireEvent.click(button(apply ? "남은 2건에 적용" : "기존 크기 유지"));
+    expect(api.resolveReduction).toHaveBeenCalledExactlyOnceWith(project.id, "trial", apply);
+    expect(api.pause).not.toHaveBeenCalled();
+  });
+
+  it("explains the unavailable real graph and prioritizes an approved reduced job", () => {
+    const settings = vi.fn();
+    const waiting = { ...job, state: "queued", output: null, attempt: 0 };
+    const jobs = [waiting, { ...waiting, id: "trial", referenceId: "r", reducedFrom: "original", seed: "988", createdAt: 5900 }];
+    const { container } = render(<Queue snapshot={{ ...snapshot, jobs }} open={vi.fn()} reuse={vi.fn()}
+      workshop={vi.fn()} settings={settings} diagnosis={null} move={vi.fn()} busy={false} perform={vi.fn()} />);
+    expect(container.querySelector(".job code")?.textContent).toBe("988");
+    screen.getByText(/다음 참조 편집 환경/);
+    fireEvent.click(button("환경 점검으로 이동"));
+    expect(settings).toHaveBeenCalledOnce();
+  });
+
+  it("paginates after sorting, jumps to the last page and resets on filter or page size changes", () => {
+    const jobs = Array.from({ length: 97 }, (_, i) => ({ ...job, id: String(i), seed: String(1000 + i), createdAt: i }));
+    const queued = { ...job, state: "queued", output: null };
+    const { container } = render(queue([...jobs, { ...queued, id: "later", seed: "2002", createdAt: 99 },
+      { ...queued, id: "first", seed: "2001", createdAt: 98 }]));
+    const seeds = () => Array.from(container.querySelectorAll(".job code"), node => node.textContent);
+    expect(seeds()).toHaveLength(12);
+    expect(seeds().slice(0, 3)).toEqual(["2001", "2002", "1096"]);
+    expect(button("이전 페이지")).toHaveProperty("disabled", true);
+    fireEvent.click(button("다음 페이지"));
+    expect(seeds()[0]).toBe("1086");
+    fireEvent.click(button("9페이지"));
+    expect(seeds()).toEqual(["1002", "1001", "1000"]);
+    expect(button("다음 페이지")).toHaveProperty("disabled", true);
+    fireEvent.click(button("이전 페이지"));
+    expect(button("8페이지").getAttribute("aria-current")).toBe("page");
+    fireEvent.click(button("완료 97"));
+    expect(seeds()[0]).toBe("1096");
+    fireEvent.click(button("2페이지"));
+    change("페이지당 작업 수", "6");
+    expect(seeds()).toEqual(["1096", "1095", "1094", "1093", "1092", "1091"]);
+    fireEvent.click(button("대기·진행 2"));
+    expect(seeds()).toEqual(["2001", "2002"]);
+    expect(screen.queryByLabelText("작업 대기열 페이지")).toBeNull();
+  });
+
+  it("keeps the current trash page on refresh and falls back when its last result is restored", () => {
+    const jobs = Array.from({ length: 13 }, (_, i) => ({
+      ...job, id: String(i), seed: String(1000 + i), createdAt: 100 - i, trashedAt: i,
+    }));
+    const { rerender } = render(queue(jobs));
+    fireEvent.click(button("휴지통 13"));
+    fireEvent.click(button("다음 페이지"));
+    rerender(queue([...jobs]));
+    expect(screen.getAllByRole("article")).toHaveLength(1);
+    expect(screen.getByText("1000")).toBeTruthy();
+    rerender(queue([{ ...jobs[0], trashedAt: null }, ...jobs.slice(1)]));
+    expect(screen.getAllByRole("article")).toHaveLength(12);
+    expect(screen.queryByText("1000")).toBeNull();
+    expect(button("전체 1")).toBeTruthy();
+    rerender(queue(jobs));
+    expect(button("1페이지").getAttribute("aria-current")).toBe("page");
+  });
+
   it("requests cancellation only for the target active job and shows live step count", async () => {
     vi.spyOn(api, "cancel").mockResolvedValue(snapshot);
     const running = { ...job, state: "running", output: null, progress: { stage: "sampling", done: 2, total: 4 } };
-    render(<Queue snapshot={{ ...snapshot, jobs: [running] }} open={vi.fn()} reuse={vi.fn()} workshop={vi.fn()}
-      busy={false} perform={run => void run()} />);
+    render(queue([running]));
     expect(screen.getByText("2 / 4")).toBeTruthy();
     fireEvent.click(button("취소 요청"));
     expect(api.cancel).toHaveBeenCalledWith(project.id, job.id);
   });
-  it("sends a recovery reason, never retries unknown submissions, and requests an explicit lower resolution", () => {
+  it.each(["GPU_OOM", "RAM_OOM"])("requests explicit reduction on %s without retrying unknown submissions", error => {
     vi.spyOn(api, "resolve").mockResolvedValue(snapshot);
     vi.spyOn(api, "reduce").mockResolvedValue(snapshot);
     vi.spyOn(api, "retry").mockResolvedValue(snapshot);
     const jobs = [{ ...job, id: "uncertain", state: "needs_review", output: null },
-      { ...job, id: "OOM", state: "failed", error: "GPU_OOM", output: null }];
-    render(<Queue snapshot={{ ...snapshot, jobs }} open={vi.fn()} reuse={vi.fn()} workshop={vi.fn()}
-      busy={false} perform={run => void run()} />);
+      { ...job, id: "OOM", state: "failed", error, output: null }];
+    render(queue(jobs));
     fireEvent.click(screen.getByText("제출 여부 수동 판정"));
     change("판정자", "운영"); change("판정 근거", "서버 이력 확인");
     fireEvent.click(button("판정 기록 및 적용"));

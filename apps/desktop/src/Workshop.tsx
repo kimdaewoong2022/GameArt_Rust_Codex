@@ -5,13 +5,17 @@ import {
 } from "lucide-react";
 import { api, type Batch, type Combo, type Job, type Kind, type Project } from "./api";
 import { ArtDirection } from "./ArtDirection";
+import { IdentityEditor, identitySource, identityWarning } from "./IdentityEditor";
+import { activeLocks, contentSamples, identitySamples, identityViewName, styledIdentitySamples } from "./plan";
 import { expressionViews, isPortraitView, isTrashed, rearView, updateReference } from "./plan";
 import { PortraitFrame } from "./PortraitFrame";
 import { RearPatches } from "./RearPatches";
-import { buildBatch, editSamples, kinds, randomSeed, samples, stylePrompt, variantName, variants, type Draft } from "./plan";
+import { buildBatch, editSamples, kinds, memoryDraft, presetsFor, randomSeed, samples, stylePrompt, variantName, variants, type Draft } from "./plan";
 import { ReferencePicker } from "./ReferencePicker";
 import { useImage } from "./useImage";
 import { Planner } from "./Planner";
+import { PromptEditor } from "./prompt/PromptEditor";
+import { applyProjectVersion, needsPromptReview, styleWarning, techniqueName } from "./prompt/compose";
 
 interface WorkshopProps {
   project: Project;
@@ -20,6 +24,7 @@ interface WorkshopProps {
   setDraft: (draft: Draft) => void;
   switchKind: (kind: Kind) => void;
   ready: boolean;
+  editReady?: boolean;
   paused: boolean;
   busy: boolean;
   settings: () => void;
@@ -27,9 +32,28 @@ interface WorkshopProps {
   onAutomatic?: (referenceId: string, seed: string) => void;
 }
 
-const presets = [
-  [832, 1216, "전신"], [1024, 1024, "정방형"], [1280, 720, "가로형"], [512, 512, "소형"],
-] as const;
+// An old job must show the same style and genre the engine will use for its
+// preview. Avoid loading any history in the common case of a new draft.
+function useDraftRevision(project: Project, version: number) {
+  const [stored, setStored] = useState<Project>();
+  const [error, setError] = useState("");
+  const [attempt, setAttempt] = useState(0);
+  useEffect(() => {
+    if (version === project.version) return;
+    let active = true;
+    setError("");
+    api.history(project.id).then(history => {
+      if (!active) return;
+      const match = history.find(p => p.version === version);
+      if (match) setStored(match);
+      else setError(`스타일 v${version}이 없습니다.`);
+    }).catch(e => { if (active) setError(String(e)); });
+    return () => { active = false; };
+  }, [project.id, project.version, version, attempt]);
+  const revision = project.version === version ? project :
+    stored?.id === project.id && stored.version === version ? stored : undefined;
+  return { revision, error, retry: () => setAttempt(n => n + 1) };
+}
 
 function usePreview(projectId: string, draft: Draft, blocked: string) {
   const batch = useMemo(() => blocked || buildBatch(draft), [draft, blocked]);
@@ -52,22 +76,47 @@ function usePreview(projectId: string, draft: Draft, blocked: string) {
   return { batch, message: result.error, combos: result.combos };
 }
 
-export function Workshop({ project, jobs, draft, setDraft, switchKind, busy, ready, paused, settings, onSubmit, onAutomatic }: WorkshopProps) {
-  const { kind, width, height, views, seed, prompt, count, excluded, mode, referenceId } = draft;
+export function Workshop({ project, jobs, draft, setDraft, switchKind, busy, ready: textReady, editReady, paused, settings, onSubmit, onAutomatic }: WorkshopProps) {
+  const { kind, width, height, views, seed, prompt, count, excluded, mode, referenceId, identity } = draft;
   const [file, pick] = useState<File>();
+  const [basis, setBasis] = useState<ReturnType<typeof identitySource>>();
   const reference = useImage(project.id, referenceId, "reference");
-  const parent = jobs.find(j => j.id === (draft.revisionOf || draft.parentJobId));
   const source = jobs.find(j => j.id === draft.parentJobId);
+  const revisionJob = jobs.find(j => j.id === draft.revisionOf);
+  const parent = revisionJob ? { ...revisionJob, locks: { ...source?.locks, ...revisionJob.locks } } : source;
+  const effective = useMemo(() => {
+    const current = parent?.locks ? { ...draft, locks: { ...draft.locks, ...parent.locks } } : draft;
+    return identity ? { ...current, locks: activeLocks(current) } : current;
+  }, [draft, identity, parent?.locks]);
   const editingCharacter = kind === "character" && !!referenceId;
-  const portrait = editingCharacter && views.some(isPortraitView);
+  const portrait = editingCharacter && !identity && views.some(isPortraitView);
   const removed = jobs.some(job => (job.id === draft.revisionOf || job.id === draft.parentJobId) && isTrashed(job));
   const blocked = removed ? "휴지통에 있는 기준본 또는 수정 대상입니다. 복원하거나 연결을 해제하세요."
     : portrait && draft.portraitCrop === undefined ? reference.error || "얼굴 참조 영역을 확인하고 있습니다." : "";
   const { combos, batch, message } = usePreview(project.id, draft, blocked);
   const selected = combos.filter(combo => combo.selected);
   const [customSize, setCustomSize] = useState(false);
+  const low = !!draft.lowMemory;
+  const presets = presetsFor(low);
+  const [bodyWidth, bodyHeight] = presets[0];
+  const faceSize = presets[1][0];
   const preset = presets.findIndex(([w, h]) => w === width && h === height);
-  const style = stylePrompt(project.style);
+  const { revision, error: revisionError, retry } = useDraftRevision(project, draft.version);
+  const style = draft.projectStyle ? revision?.style : undefined;
+  const styleId = style?.styleReferenceId;
+  const styleImage = useImage(project.id, styleId, "reference");
+  const usesImage = referenceId || styleId;
+  const ready = usesImage ? editReady : textReady;
+  const waitingForStyle = !!draft.projectStyle && (!revision || (!!styleId && !styleImage.src));
+  const fixed = styleId || (kind === "character" ? style?.technique : style?.lighting.trim());
+  const editSample = fixed ? contentSamples[kind] : editSamples[kind];
+  const instructions = styleId ? styledIdentitySamples : identitySamples;
+  const summary = style && stylePrompt(style);
+  const warning = styleWarning(prompt, style);
+  const conflict = identityWarning(draft);
+  const sample = identity?.mode === "pose" && views.includes("") ? "Raise one hand in a friendly wave."
+    : identity?.mode === "expression" && views.includes("") ? "Give the character a playful wink and a smile."
+    : identity ? instructions[identity.mode] : undefined;
   const previous = project.version !== draft.version;
   const real = mode === "real";
   const patch = (values: Partial<Draft>) => {
@@ -77,13 +126,15 @@ export function Workshop({ project, jobs, draft, setDraft, switchKind, busy, rea
     setDraft(next);
   };
   const sideAndRear = variants.character.slice(2, 4).map(([, view]) => view);
-  const fullSize: [number, number] = source ? [source.width, source.height] : [832, 1216];
+  const fullSize: [number, number] = source && (!low || source.width * source.height < bodyWidth * bodyHeight ||
+    Math.abs(source.width * bodyHeight / (source.height * bodyWidth) - 1) > .03)
+    ? [source.width, source.height] : [bodyWidth, bodyHeight];
   const selectViews = (values: string[], size?: [number,number]) => {
     if (size) setCustomSize(false);
     patch({ views: values, excluded: [],
       ...(size ? { width: size[0], height: size[1] } : {}),
       ...(editingCharacter && !prompt.trim() && values.some(view => isPortraitView(view) ||
-        variants.character.slice(1, 4).some(([, text]) => text === view)) ? { prompt: editSamples.character } : {}),
+        variants.character.slice(1, 4).some(([, text]) => text === view)) ? { prompt: editSample } : {}),
     });
   };
 
@@ -96,43 +147,64 @@ export function Workshop({ project, jobs, draft, setDraft, switchKind, busy, rea
           </button>)}
       </div>
       <ReferencePicker projectId={project.id} selected={referenceId} image={reference} file={file} pick={pick}
+        applied={styleId ? { id: styleId, image: styleImage, version: draft.version } : undefined}
+        pinned={!!identity} loaded={img => { if (editingCharacter && referenceId) setBasis(identitySource(referenceId, img)); }}
         onSelect={ref => setDraft(updateReference(draft, parent, jobs.find(j => j.id === ref?.parentJobId), ref))} />
+      {editingCharacter && <IdentityEditor key={`${referenceId}-${draft.version}-${draft.projectStyle}`} draft={draft} jobs={jobs} src={reference.src}
+        instructions={instructions}
+        source={basis?.id === referenceId && reference.src ? basis : undefined} patch={patch} />}
+      {kind === "character" && !referenceId && <p className="identity-tip">
+        같은 인물의 포즈·표정·의상을 바꾸려면 정면 전신을 등록하거나 이미지 검수에서 채택한 기준본으로 파생 제작하세요.
+      </p>}
       <ArtDirection draft={draft} parent={parent} patch={patch} />
-      {editingCharacter && referenceId && onAutomatic && !draft.revisionOf && <section>
-        <button className="outline full" disabled={!real || !ready || !reference.src || !!file || removed || !/^\d{1,20}$/.test(seed)}
+      {editingCharacter && !identity && referenceId && onAutomatic && !draft.revisionOf && <section>
+        <button className="outline full" disabled={!real || !ready || !reference.src || !!file || removed || waitingForStyle || !/^\d{1,20}$/.test(seed)}
           onClick={() => onAutomatic(referenceId, seed)}><Sparkles />기준본 자동 제작 · 6장</button>
-        <p>실제 생성에서 단색 배경의 정면 전신을 분석합니다. 현재 기준본과 시작 시드로 3면도와 표정 3종을 등록합니다. 기초 검사에서 미달한 컷만 다른 시드로 한 번 더 생성합니다(최대 12장). 수동 편집 문구와 영역 설정은 적용하지 않습니다.</p>
+        <p>실제 생성에서 단색 배경의 정면 전신을 분석합니다. 현재 기준본과 시작 시드로 3면도와 표정 3종을 등록합니다. 기초 검사에서 미달한 컷만 다른 시드로 한 번 더 생성합니다(최대 12장). 프로젝트 스타일 v{draft.version}을 적용하며 수동 편집 문구와 영역 설정은 적용하지 않습니다.</p>
       </section>}
-      <section>
+      <section className="workshop-prompt">
         <div className="row">
           <label htmlFor="prompt">{referenceId ? "편집 프롬프트" : "프롬프트"} <small>영문 권장</small></label>
-          <Planner projectId={project.id} draft={draft} previousVersion={previous} apply={patch} />
+          {revision && <>
+            <Planner projectId={project.id} draft={effective} style={style} apply={patch} />
+            <PromptEditor projectId={project.id} draft={effective} genre={revision.genre} style={style} apply={patch} />
+          </>}
+        </div>
+        {!revision ? revisionError ? <p className="warn">{revisionError} <button className="text-link" onClick={retry}>다시 조회</button></p>
+          : <p>스타일 v{draft.version} 불러오는 중…</p>
+          : summary || styleId ? <details className="project-style">
+            <summary><Palette /><span>스타일 v{draft.version} 자동 적용 · {techniqueName(style?.technique) || (styleId ? "기준 화풍 이미지" : "프로젝트 설정")}</span><ChevronDown /></summary>
+            {summary && <p>{summary}</p>}
+            <p>{styleId ? "실제 생성 시 기준 화풍 이미지를 함께 보냅니다. 이미지의 인물과 구도가 결과에 섞이는지 확인하세요."
+              : "본문에 적지 않아도 조합 미리보기와 생성 요청에 반영됩니다."}</p>
+          </details> : <small>{draft.projectStyle ? `스타일 v${draft.version} · 프로젝트 설정에서 공통 화풍을 선택하세요.`
+            : `스타일 v${draft.version} · 기존 작업의 수동 문구 유지`}</small>}
+        {source && source.version !== draft.version && <p className="warn">기준본은 스타일 v{source.version}입니다. 현재 초안과 화풍 차이를 확인하세요.</p>}
+        {warning && <p className="warn" role="status">{warning}</p>}
+        {conflict && <p className="warn" role="status">{conflict}</p>}
+        {needsPromptReview(effective, style) && <p className="warn" role="status">
+          작업 설정이 바뀌었습니다. 자동 편집기에서 새 설정에 맞는 문구를 확인하세요.
+        </p>}
+        <textarea id="prompt" value={prompt} onChange={e => patch({ prompt: e.target.value, sourcePrompt: undefined,
+          promptSession: e.target.value.trim() ? draft.promptSession : undefined })}
+          placeholder={sample ? sample : referenceId ? "참조 이미지에서 유지할 요소와 바꾸고 싶은 부분을 적어 주세요." :
+            kind === "character" ? "직접 입력하거나 자동 편집기에서 장르, 성격, 장비와 능력치를 조합해 보세요." :
+              "직접 입력하거나 자동 편집기에서 장소, 시점, 플레이 영역과 랜드마크를 조합해 보세요."} />
+        <div className="row">
           <button className="text-link" onClick={() => patch({
-            prompt: referenceId ? editSamples[kind] : samples[kind], trendIds: [], sourcePrompt: undefined,
+            prompt: sample ?? (referenceId ? editSample : samples[kind]),
+            trendIds: [], sourcePrompt: undefined, promptSession: undefined,
           })} disabled={!!prompt.trim()}>
             <FileText />예시 입력
           </button>
-        </div>
-        <textarea id="prompt" value={prompt} onChange={e => patch({ prompt: e.target.value, sourcePrompt: undefined })}
-          placeholder={referenceId ? "참조 이미지에서 유지할 요소와 바꾸고 싶은 부분을 적어 주세요." :
-            kind === "character" ? "외형과 의상, 장비, 구도를 구체적으로 적어 주세요." : "장소와 시점, 전경과 원경, 플레이 영역을 적어 주세요."} />
-        <div className="row">
-          {previous
-            ? <button className="text-link warn" onClick={() => patch({ version: project.version })}>
-              <Layers3 />스타일 v{draft.version} 사용 중 · v{project.version}으로 변경
-            </button>
-            : <button className="text-link" title={style || "프로젝트 설정에서 아트 스타일을 입력하세요."}
-              disabled={!style || prompt.includes(style)}
-              onClick={() => patch({
-                prompt: [prompt.trim(), style].filter(Boolean).join("\n"),
-                sourcePrompt: draft.sourcePrompt === undefined ? undefined : [draft.sourcePrompt, style].filter(Boolean).join("\n"),
-              })}>
-              <Palette />스타일 v{project.version} 문구 추가
-            </button>}
+          {revision && (previous || !draft.projectStyle) && <button className="text-link warn"
+            onClick={() => setDraft(applyProjectVersion(draft, revision.style, project))}>
+            <Layers3 />스타일 v{project.version} 자동 적용으로 변경
+          </button>}
           <small>{[...prompt].length.toLocaleString()} / 4,000</small>
         </div>
       </section>
-      <section>
+      {!identity && <section>
         <div className="row turnaround-actions">
           <label>{kind === "character" ? "시점과 표정" : "시간대와 날씨"} <small>복수 선택</small></label>
           {kind === "character" && <div className="flex">
@@ -142,8 +214,8 @@ export function Workshop({ project, jobs, draft, setDraft, switchKind, busy, rea
             </button>
             {editingCharacter && <button className="text-link" title="정면 기준본은 그대로 쓰고 왼쪽 측면과 후면만 생성"
               onClick={() => selectViews(sideAndRear, fullSize)}>측면·후면만</button>}
-            <button className="text-link" title="1024 × 1024 · 미소, 놀람, 찡그림"
-              onClick={() => selectViews(expressionViews, [1024, 1024])}>표정 3종</button>
+            <button className="text-link" title={faceSize + " × " + faceSize + " · 미소, 놀람, 찡그림"}
+              onClick={() => selectViews(expressionViews, [faceSize, faceSize])}>표정 3종</button>
           </div>}
         </div>
         <div className="choices">
@@ -168,6 +240,19 @@ export function Workshop({ project, jobs, draft, setDraft, switchKind, busy, rea
         {portrait && reference.src && <PortraitFrame key={referenceId} src={reference.src} crop={draft.portraitCrop}
           change={portraitCrop => patch({ portraitCrop })} square={width === height} mask={draft.faceMask}
           setMask={faceMask => patch({ faceMask })} />}
+      </section>}
+      <section className="memory-mode">
+        <div className="row">
+          <strong>이 작업의 메모리 모드</strong>
+          <div className="segmented" role="group" aria-label="작업 메모리 모드">
+            {["표준", "저메모리"].map((name, i) =>
+              <button key={name} aria-pressed={low === !!i} onClick={() => {
+                setCustomSize(false); setDraft(memoryDraft(draft, !!i));
+              }}>{name}</button>)}
+          </div>
+        </div>
+        <p>전신 {bodyWidth}×{bodyHeight} · {identity ? "표정 변경도 전신으로 저장" : `표정 ${faceSize}×${faceSize}`} · 참조 전처리 {low ? "0.5" : "1"}MP</p>
+        {low && <p>{preset < 0 ? "직접 입력한 크기를 유지합니다. " : ""}작은 장식과 눈·입 모양을 검수하세요. 서버의 메모리 옵션은 환경 점검에서 확인할 수 있습니다.</p>}
       </section>
       <section className="generation-fields">
         <label>생성 크기
@@ -213,10 +298,10 @@ export function Workshop({ project, jobs, draft, setDraft, switchKind, busy, rea
             <input type="checkbox" checked={combo.selected} onChange={e => patch({
               excluded: e.target.checked ? excluded.filter(i => i !== combo.index) : [...excluded, combo.index],
             })} />
-            {variantName(kind, combo.view)} <code>{combo.seed}</code>
+            {identity ? identityViewName(identity.mode, combo.view) : variantName(kind, combo.view)} <code>{combo.seed}</code>
           </label>
           <details><summary title="최종 프롬프트 확인" aria-label="최종 프롬프트 확인"><ChevronDown /></summary>
-            <p lang="en">{combo.prompt}</p></details>
+            <p lang="en">{combo.prompt}</p><small>최종 문구 {[...combo.prompt].length.toLocaleString()} / 4,000자</small></details>
         </div>)}
       </div>}
       <footer>
@@ -225,13 +310,13 @@ export function Workshop({ project, jobs, draft, setDraft, switchKind, busy, rea
           <button aria-pressed={real} onClick={() => patch({ mode: "real" })}><Sparkles />실제 생성</button>
         </div>
         {real && !ready ? <button className="warn text-link" onClick={settings}>
-          <Settings2 />{referenceId ? "참조 편집" : "실제 생성"} 전 환경 점검 필요 <ArrowRight />
+          <Settings2 />{usesImage ? "참조 편집" : "실제 생성"} 전 환경 점검 필요 <ArrowRight />
         </button> : <p>{real ? `FLUX.2 Klein 4B · ${width} × ${height}px · 순차 생성` : "대기열만 시험합니다. 이미지는 생성되지 않습니다."}</p>}
         {paused && <p className="warn">대기열이 일시정지 상태입니다.</p>}
         <button className="primary full" onClick={() => batch && onSubmit(batch)}
-          disabled={!!file || (!!referenceId && !reference.src) || !batch || !selected.length || (real && !ready)}>
+          disabled={!!file || waitingForStyle || (!!referenceId && !reference.src) || !batch || !selected.length || (real && !ready)}>
           {busy ? <LoaderCircle className="spin" /> : <ArrowRight />}
-          {selected.length}건 {real ? referenceId ? "참조 편집 요청" : "생성 요청" : "시뮬레이션 시작"}
+          {selected.length}건 {real ? referenceId ? "참조 편집 요청" : styleId ? "화풍 참조 생성 요청" : "생성 요청" : "시뮬레이션 시작"}
         </button>
       </footer>
     </div>

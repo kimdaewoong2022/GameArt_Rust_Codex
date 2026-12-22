@@ -1,9 +1,20 @@
 .reference-selection { margin-top: 9px; }
-.reference-selection img {
+.reference-selection img, .style-reference img {
   width: 74px; height: 74px; object-fit: contain; background: #121318;
   border: 1px solid var(--line); border-radius: 8px;
+  flex: none;
 }
 .reference-picker > p { margin-top: 4px; }
+.project-form .reference-picker, .style-reference {
+  margin-top: 16px; padding: 12px 14px; border: 1px solid #4d466b; border-radius: 10px;
+  background: #242233;
+}
+.project-form .reference-picker label, .style-reference strong { color: var(--accent); }
+.style-reference { margin-top: 0; font-size: 14px; }
+.style-reference img { width: 60px; height: 60px; }
+.style-reference > div { flex: 1; }
+.style-reference p:not(.danger) { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.style-reference + p { margin-bottom: 12px; }
 .reference-dialog {
   width: min(480px, 90vw); max-height: 90vh; position: fixed; z-index: 11;
   left: 50%; top: 50%; transform: translate(-50%, -50%); padding: var(--space);

@@ -370,18 +370,106 @@ impl Local {
     }
 }
 
+pub(crate) fn oom_hint(phase: &str) -> &'static str {
+    if phase.contains("RAM_OOM") {
+        "RAM_OOM · 시스템 메모리 부족. 다른 프로그램과 기획 모델의 RAM 사용량을 줄인 후 한 장씩 시험하세요. CPU로 연산을 옮기면 RAM이 더 필요할 수 있습니다."
+    } else if phase.contains("OOM_LOAD") {
+        "GPU_OOM · OOM_LOAD · 모델 준비 중 메모리 부족. 다른 GPU 작업을 마치거나 기획 모델을 CPU로 옮긴 뒤 재시도하세요. 해상도 축소만으로 해결되지 않을 수 있습니다."
+    } else if phase.contains("OOM_SAMPLE") {
+        "GPU_OOM · OOM_SAMPLE · 샘플링 중 메모리 부족. 해상도를 낮춰 한 장부터 시험하세요."
+    } else if phase.contains("OOM_DECODE") {
+        "GPU_OOM · OOM_DECODE · 이미지 디코딩 중 메모리 부족. 해상도를 낮춰 한 장부터 시험하세요."
+    } else {
+        "GPU_OOM · 단계 미확인 · GPU 여유 메모리를 확보한 뒤 축소 시험을 검토하세요."
+    }
+}
+
 fn execution_error(status: &Value) -> anyhow::Error {
-    let msg = status["messages"].to_string().to_lowercase();
+    // current_inputs can include prompts, so never use the entire payload as an error signal.
+    let event = status["messages"]
+        .as_array()
+        .and_then(|events| events.iter().rev().find(|e| e[0] == "execution_error"))
+        .map(|e| &e[1])
+        .unwrap_or(&Value::Null);
+    let msg = format!(
+        "{} {}",
+        event["exception_type"].as_str().unwrap_or_default(),
+        event["exception_message"].as_str().unwrap_or_default()
+    )
+    .to_lowercase();
+    if [
+        "defaultcpuallocator: not enough memory",
+        "defaultcpuallocator: can't allocate memory",
+        "out_of_host_memory",
+        "out of host memory",
+        "winerror 1455",
+    ]
+    .iter()
+    .any(|s| msg.contains(s))
+        || matches!(
+            event["exception_type"].as_str(),
+            Some("MemoryError" | "builtins.MemoryError")
+        )
+    {
+        return anyhow::anyhow!(oom_hint("RAM_OOM"));
+    }
     if [
         "outofmemory",
         "out of memory",
         "cuda oom",
         "cuda_error_out_of_memory",
+        "out_of_device_memory",
+        "hiperroroutofmemory",
+        "ran out of memory on your gpu",
+        "allocation on device",
     ]
     .iter()
     .any(|s| msg.contains(s))
     {
-        anyhow::anyhow!("GPU_OOM · GPU 메모리 부족. GPU 점유량과 요청 크기를 확인하세요.")
+        // ComfyUI can load weights lazily from inside a sampler or decoder.
+        let loading = event["traceback"].as_array().is_some_and(|frames| {
+            frames.iter().filter_map(Value::as_str).any(|frame| {
+                let header = frame.lines().next().unwrap_or("");
+                ["load_models_gpu", "load_model_gpu", "model_load"]
+                    .iter()
+                    .any(|name| header.ends_with(&format!("in {name}")))
+            })
+        });
+        let stage = match event["node_type"].as_str().unwrap_or_default() {
+            _ if loading => "OOM_LOAD",
+            "UNETLoader"
+            | "CLIPLoader"
+            | "DualCLIPLoader"
+            | "VAELoader"
+            | "CheckpointLoaderSimple"
+            | "CLIPTextEncode" => "OOM_LOAD",
+            "SamplerCustomAdvanced" | "KSampler" | "KSamplerAdvanced" => "OOM_SAMPLE",
+            "VAEDecode" | "VAEDecodeTiled" => "OOM_DECODE",
+            _ => "",
+        };
+        anyhow::anyhow!(oom_hint(stage))
+    } else if [
+        "no kernel image",
+        "cuda driver",
+        "invalid device ordinal",
+        "not compiled with cuda",
+        "cuda is not available",
+        "not compiled with xpu",
+        "xpu is not available",
+        "ze_result_error_device_lost",
+        "ur_result_error_device_lost",
+        "hip error: invalid device function",
+        "hip error: invalid device ordinal",
+        "no binary for gpu",
+        "device-side assert",
+        "unsupported gpu",
+    ]
+    .iter()
+    .any(|s| msg.contains(s))
+    {
+        anyhow::anyhow!(
+            "GPU_RUNTIME · GPU 연산 실패. 드라이버와 PyTorch 호환성, 선택 장치를 확인하고 환경을 다시 점검하세요."
+        )
     } else if msg.contains("no space left")
         || msg.contains("disk full")
         || msg.contains("winerror 112")
@@ -391,5 +479,50 @@ fn execution_error(status: &Value) -> anyhow::Error {
         anyhow::anyhow!(
             "INFERENCE_FAILED · ComfyUI에서 생성에 실패했습니다. 서버 기록을 확인하세요."
         )
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn reports_the_failing_node_without_exposing_or_classifying_prompts() {
+        for (node, code) in [
+            ("CLIPLoader", "OOM_LOAD"),
+            ("SamplerCustomAdvanced", "OOM_SAMPLE"),
+            ("VAEDecode", "OOM_DECODE"),
+            ("Unknown", "단계 미확인"),
+        ] {
+            let status = json!({"messages":[["execution_error",{
+                "node_type":node, "exception_type":"torch.OutOfMemoryError", "exception_message":"private"
+            }]]});
+            let error = execution_error(&status).to_string();
+            assert!(
+                error.starts_with("GPU_OOM") && error.contains(code) && !error.contains("private")
+            );
+        }
+        let deferred = json!({"messages":[["execution_error", {
+            "node_type":"SamplerCustomAdvanced", "exception_type":"torch.OutOfMemoryError",
+            "traceback":["  File private_path, line 1, in load_models_gpu\n    raise error"]
+        }]]});
+        let hint = execution_error(&deferred).to_string();
+        assert!(hint.contains("OOM_LOAD") && !hint.contains("private_path"));
+        for (msg, expected) in [
+            ("DefaultCPUAllocator: not enough memory: private", "RAM_OOM"),
+            ("ZE_RESULT_ERROR_OUT_OF_HOST_MEMORY", "RAM_OOM"),
+            ("UR_RESULT_ERROR_OUT_OF_DEVICE_MEMORY", "GPU_OOM"),
+            ("ZE_RESULT_ERROR_OUT_OF_DEVICE_MEMORY", "GPU_OOM"),
+            ("Torch not compiled with XPU enabled", "GPU_RUNTIME"),
+            ("HIP error: invalid device function", "GPU_RUNTIME"),
+            ("invalid device ordinal", "GPU_RUNTIME"),
+            ("disk full", "STORAGE_FULL"),
+            ("unrelated", "INFERENCE_FAILED"),
+        ] {
+            let status = json!({"messages":[["execution_error", {
+                "current_inputs":{"text":"CUDA out of memory"}, "exception_message":msg
+            }]]});
+            let hint = execution_error(&status).to_string();
+            assert!(hint.starts_with(expected) && !hint.contains("private"));
+        }
     }
 }

@@ -164,6 +164,54 @@ it("deletes from review detail, opens a read-only trash preview, restores and ke
   expect(await screen.findByText("채택 기록")).toBeTruthy();
 });
 
+it("separates queue trash, previews the stored image and restores it from its row", async () => {
+  const removed = { ...asset, id: "removed", seed: "999", trashedAt: 0 };
+  snapshot.jobs = [asset, removed];
+  vi.mocked(api.restoreAsset).mockImplementation(async () => {
+    snapshot = { ...snapshot, jobs: [asset, { ...removed, trashedAt: null }] };
+    return snapshot;
+  });
+  render(<App />);
+  fireEvent.click(await findButton(/작업 대기열/));
+  expect(screen.getByRole("button", { name: "전체 1", pressed: true })).toBeTruthy();
+  expect(screen.queryByText(removed.seed)).toBeNull();
+  click("휴지통 1");
+  expect(screen.getByText(removed.seed)).toBeTruthy();
+  expect(screen.queryByRole("button", { name: "설정 불러오기" })).toBeNull();
+  expect(screen.queryByRole("button", { name: "검수" })).toBeNull();
+  fireEvent.click(screen.getByTitle("보관 정보 보기"));
+  await screen.findByAltText("휴지통 이미지");
+  expect(api.image).toHaveBeenCalledWith(project.id, removed.id);
+  click("닫기");
+  click("복원");
+  click("취소");
+  expect(api.restoreAsset).not.toHaveBeenCalled();
+  click("복원");
+  click("이미지 복원");
+  await screen.findByRole("button", { name: "휴지통 0", pressed: true });
+  expect(api.restoreAsset).toHaveBeenCalledTimes(1);
+  expect(api.restoreAsset).toHaveBeenCalledWith(project.id, removed.id);
+  expect(screen.queryByText(removed.seed)).toBeNull();
+  click("전체 2");
+  expect(screen.getByText(removed.seed)).toBeTruthy();
+  expect(screen.getAllByRole("button", { name: "검수" })).toHaveLength(2);
+});
+
+it("keeps the only job in queue trash when restoration fails", async () => {
+  snapshot.jobs = [{ ...asset, trashedAt: 900 }];
+  vi.mocked(api.restoreAsset).mockRejectedValue("원본이 변경되어 복원할 수 없습니다.");
+  render(<App />);
+  fireEvent.click(await findButton(/작업 대기열/));
+  click("휴지통 1");
+  click("복원");
+  click("이미지 복원");
+  expect(await screen.findByRole("alert")).toHaveProperty("textContent", "원본이 변경되어 복원할 수 없습니다.");
+  click("취소");
+  expect(screen.getByRole("button", { name: "휴지통 1", pressed: true })).toBeTruthy();
+  expect(screen.getByRole("button", { name: "전체 0" })).toBeTruthy();
+  expect(screen.getByText(asset.seed)).toBeTruthy();
+});
+
 it("hides trashed results from comparison, queue reuse and delivery, and supports card restoration", async () => {
   const removed = { ...asset, id: "trash", trashedAt: 0, seed: "999" };
   snapshot = { ...snapshot, jobs: [asset, removed] };

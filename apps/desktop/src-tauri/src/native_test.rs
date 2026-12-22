@@ -15,6 +15,7 @@ fn standalone_webview() {
     context.config_mut().identifier = "studio.gameart.klein.tests".into();
     let (send, receive) = mpsc::channel();
     let gpu = std::env::var("GAMEART_GPU_SMOKE").is_ok_and(|v| v == "1");
+    let ideas = !gpu && std::env::var("GAMEART_IDEAS_SMOKE").is_ok_and(|v| v == "1");
     let reference = if gpu {
         std::env::var_os("GAMEART_AUTO_PNG").map(|path| {
             let path = std::path::PathBuf::from(path);
@@ -26,17 +27,28 @@ fn standalone_webview() {
     } else {
         None
     };
-    let timeout = if reference.is_some() { 420 } else { 120 };
+    let timeout = if reference.is_some() || ideas {
+        420
+    } else {
+        120
+    };
     if !gpu {
-        // Two unoccupied loopback ports. Do not change the user's server settings.
+        // Keep both services offline unless the local planner test is explicitly enabled.
         let comfy = std::net::TcpListener::bind(("127.0.0.1", 0)).unwrap();
         let planner = std::net::TcpListener::bind(("127.0.0.1", 0)).unwrap();
+        // An explicit path keeps the diagnostic inside the fixture.
+        let models = root.join("models");
         std::fs::write(
             root.join("settings.json"),
             format!(
-                r#"{{"modelDir":"","comfyPort":{},"lmPort":{}}}"#,
+                r#"{{"modelDir":"{}","comfyPort":{},"lmPort":{}}}"#,
+                models.to_str().unwrap().replace('\\', "\\\\"),
                 comfy.local_addr().unwrap().port(),
-                planner.local_addr().unwrap().port()
+                if ideas {
+                    1234
+                } else {
+                    planner.local_addr().unwrap().port()
+                }
             ),
         )
         .unwrap();
@@ -47,6 +59,7 @@ fn standalone_webview() {
             start_engine(app, &root)?;
             let script = include_str!("native_test.js")
                 .replace("/*REFERENCE*/", reference.as_deref().unwrap_or_default())
+                .replace("/*IDEAS*/false", if ideas { "true" } else { "false" })
                 .replace("/*GPU*/false", if gpu { "true" } else { "false" });
             WebviewWindowBuilder::from_config(app, &window)?
                 .visible(false)

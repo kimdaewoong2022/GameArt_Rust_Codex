@@ -5,9 +5,16 @@ mod delivery;
 pub use delivery::{Delivery, Item, deliver};
 mod diagnostics;
 mod graph;
+pub mod hardware;
+mod ideas;
+pub mod identity;
+pub use ideas::{IdeaField, IdeaRequest, PromptIdea};
 mod media;
 mod planning;
 mod reference;
+mod trials;
+mod wardrobe;
+pub use trials::TrialRecord;
 #[cfg(test)]
 mod regression;
 pub use planning::{Brief, Plan};
@@ -16,9 +23,9 @@ mod weights;
 use anyhow::{Context, Result, ensure};
 use comfy::{Local, Run};
 use diagnostics::Verified;
-pub use diagnostics::{Diagnosis, Settings};
+pub use diagnostics::{Diagnosis, ServerBackend, Settings};
 use gameart_studio::{Batch, Job, Output, Studio};
-pub use graph::{edit_graph_hash, graph_hash, graph_hash_for_job};
+pub use graph::{edit_graph_hash, graph_hash, graph_hash_for_job, low_memory_edit_graph_hash};
 pub use media::{Proof, export_png, image_data};
 pub use reference::{import_reference, reference_image};
 use std::{
@@ -66,15 +73,25 @@ impl Engine {
     }
 
     pub fn diagnose(&self, settings: Settings) -> Result<Diagnosis> {
+        self.inspect_settings(settings, false)
+    }
+
+    /// A user who explicitly saves the defaults has opted into shared-server
+    /// mode. An automatic startup check must not make that choice for them.
+    pub fn inspect_settings(&self, settings: Settings, save_defaults: bool) -> Result<Diagnosis> {
         let _serial = self.inspection.lock().unwrap();
         let previous = {
             let mut state = self.verified.lock().unwrap();
             state.ready = false;
             state.edit_ready = false;
+            state.low_memory_edit_ready = false;
             state.clone()
         };
-        let (report, current) = diagnostics::inspect(&self.base, settings, &previous)?;
-        if previous.settings != report.settings {
+        let (mut report, current) = diagnostics::inspect(&self.base, settings, &previous)?;
+        self.attach_history(&mut report);
+        if previous.settings != report.settings
+            || (save_defaults && !self.base.join("settings.json").try_exists()?)
+        {
             let mut file = tempfile::NamedTempFile::new_in(&self.base)?;
             file.write_all(&serde_json::to_vec_pretty(&report.settings)?)?;
             file.as_file().sync_all()?;
@@ -84,8 +101,25 @@ impl Engine {
         Ok(report)
     }
 
-    pub fn enqueue(&self, pid: &str, batch: Batch) -> Result<()> {
-        self.check_submission(pid, &batch.mode, batch.reference_id.as_deref())?;
+    pub fn enqueue(&self, pid: &str, mut batch: Batch) -> Result<()> {
+        // A revision inherits its reference even when the caller omits it.
+        if batch.reference_id.is_none()
+            && let Some(jid) = batch.revision_of.as_deref()
+        {
+            batch.reference_id = self.studio.job(pid, jid)?.reference_id;
+        }
+        let style_reference = if batch.project_style {
+            self.studio.style_at(pid, batch.version)?.style_reference_id
+        } else {
+            None
+        };
+        self.check_submission(
+            pid,
+            &batch.mode,
+            batch.reference_id.as_deref(),
+            style_reference.as_deref(),
+            batch.low_memory,
+        )?;
         self.studio.enqueue_batch(pid, batch)?;
         Ok(())
     }
@@ -93,7 +127,13 @@ impl Engine {
     /// The caller must approve the exact smaller dimensions. The original attempt stays failed.
     pub fn reduced_job(&self, pid: &str, jid: &str, width: u32, height: u32) -> Result<Job> {
         let job = self.studio.job(pid, jid)?;
-        self.check_submission(pid, &job.mode, job.reference_id.as_deref())?;
+        self.check_submission(
+            pid,
+            &job.mode,
+            job.reference_id.as_deref(),
+            job.style_reference_id.as_deref(),
+            job.low_memory,
+        )?;
         Ok(self.studio.reduced_job(pid, jid, width, height)?)
     }
 
@@ -104,13 +144,39 @@ impl Engine {
         version: u32,
         seed: u64,
     ) -> Result<()> {
-        self.check_submission(pid, "real", Some(rid))?;
-        let batches = automatic::plan(&self.studio, pid, rid, version, seed)?;
+        self.enqueue_character_set_with_memory(pid, rid, version, seed, self.settings().low_memory)
+    }
+
+    pub fn enqueue_character_set_with_memory(
+        &self,
+        pid: &str,
+        rid: &str,
+        version: u32,
+        seed: u64,
+        low_memory: bool,
+    ) -> Result<()> {
+        let style = self.studio.style_at(pid, version)?;
+        self.check_submission(
+            pid,
+            "real",
+            Some(rid),
+            style.style_reference_id.as_deref(),
+            low_memory,
+        )?;
+        let batches =
+            automatic::plan_with_memory(&self.studio, pid, rid, version, seed, low_memory)?;
         self.studio.enqueue_character_set(pid, batches)?;
         Ok(())
     }
 
-    fn check_submission(&self, pid: &str, mode: &str, reference_id: Option<&str>) -> Result<()> {
+    fn check_submission(
+        &self,
+        pid: &str,
+        mode: &str,
+        reference_id: Option<&str>,
+        style_reference_id: Option<&str>,
+        low_memory: bool,
+    ) -> Result<()> {
         if mode == "real" {
             let verified = self.verified.lock().unwrap();
             ensure!(
@@ -118,16 +184,12 @@ impl Engine {
                 "MODEL_MISSING · 모델과 로컬 서버를 진단한 뒤 다시 시도하세요."
             );
             ensure!(
-                if reference_id.is_some() {
-                    verified.edit_ready
-                } else {
-                    verified.ready
-                },
+                verified.supports(reference_id.or(style_reference_id).is_some(), low_memory),
                 "GRAPH_INCOMPATIBLE · 선택한 생성 방식의 환경 점검 결과를 확인하세요."
             );
             diagnostics::space(fs2::available_space(&self.base)?)?;
         }
-        if let Some(rid) = reference_id {
+        for rid in reference_id.into_iter().chain(style_reference_id) {
             reference::checked(&self.studio, pid, rid)?;
         }
         Ok(())
@@ -154,28 +216,55 @@ impl Engine {
     /// One call handles at most one attempt. Database transactions never span HTTP or decoding.
     pub fn tick(&self, pid: &str) -> Result<bool> {
         let verified = self.verified.lock().unwrap().clone();
-        let ready = verified.allowed();
-        let _gpu = if ready {
-            let Some(lock) = self.gpu_lock()? else {
-                return Ok(false);
-            };
-            Some(lock)
+        let _gpu = if verified.allowed() {
+            self.gpu_lock()?
         } else {
             None
         };
+        let ready = _gpu.is_some();
         if ready && let Some(j) = self.studio.pending_check(pid)? {
-            let check = automatic::assess(&self.studio, pid, &j);
-            self.studio
-                .record_check(pid, &j.id, check.map_err(|_| ()))?;
+            if let Some(edit) = &j.identity {
+                // Score the actual saved pixels, including any local protection.
+                // Unlike six-view checks, this never silently changes the seed.
+                match self.check_identity(pid, &j, edit) {
+                    Ok(result) => self.studio.record_identity_check(
+                        pid,
+                        &j.id,
+                        result.issue.as_deref(),
+                        result.score,
+                        Some(result.located),
+                    )?,
+                    Err(_) => self.studio.record_identity_check(
+                        pid,
+                        &j.id,
+                        Some("기준본 또는 결과의 얼굴 비교 실패"),
+                        0,
+                        None,
+                    )?,
+                }
+            } else {
+                let check = automatic::assess(&self.studio, pid, &j);
+                self.studio
+                    .record_check(pid, &j.id, check.map_err(|_| ()))?;
+            }
             return Ok(true);
         }
         let (job, existing) = if let Some((job, prompt_id, port)) = self.studio.recoverable(pid)? {
-            if !ready || port != verified.settings.comfy_port {
+            // Leave the attempt recoverable until the original graph is available.
+            if !ready
+                || port != verified.settings.comfy_port
+                || !verified.supports(graph::uses_images(&job), job.low_memory)
+            {
                 return Ok(false);
             }
             self.studio.resume(pid, &job.id)?;
             (job, Some(prompt_id))
-        } else if let Some(job) = self.studio.claim_next(pid, ready)? {
+        } else if let Some(job) = self.studio.claim_with_profiles(
+            pid,
+            ready && verified.ready,
+            ready && verified.edit_ready,
+            ready && verified.low_memory_edit_ready,
+        )? {
             (job, None)
         } else {
             return Ok(false);
@@ -191,6 +280,11 @@ impl Engine {
             if unknown
                 || [
                     "GPU_OOM",
+                    "RAM_OOM",
+                    "GPU_RUNTIME",
+                    "PORT_CONFLICT",
+                    "VERSION_MISMATCH",
+                    "NODE_MISSING",
                     "STORAGE_FULL",
                     "SERVER_OFFLINE",
                     "GRAPH_INCOMPATIBLE",
@@ -205,6 +299,56 @@ impl Engine {
             return Err(e);
         }
         Ok(true)
+    }
+
+    fn check_identity(
+        &self,
+        pid: &str,
+        job: &Job,
+        edit: &gameart_studio::Identity,
+    ) -> Result<identity::Comparison> {
+        let (source, bytes) = reference::checked(&self.studio, pid, &edit.anchor_id)?;
+        graph::validate_transform(job, source.width, source.height)?;
+        let current = reference::normalize(&bytes)?;
+        ensure!(
+            current.dimensions() == (source.width, source.height),
+            "기준본 크기 불일치"
+        );
+        let result = media::decode(&media::checked(&self.studio, pid, job)?, job)?.into_rgb8();
+        // Inspect the face against the first approved character, even when
+        // the visible full-body reference is a later garment or pose.
+        let origin = self.studio.identity_origin(pid, &source.id)?;
+        let mut check = if let Some((first, crop)) = &origin {
+            let (_, png) = reference::checked(&self.studio, pid, &first.id)?;
+            let original = reference::normalize(&png)?;
+            ensure!(
+                original.dimensions() == (first.width, first.height),
+                "최초 기준본 크기 불일치"
+            );
+            identity::compare(&original, &result, *crop)?
+        } else {
+            identity::compare(&current, &result, edit.face)?
+        };
+        let issue = match edit.mode.as_str() {
+            "outfit" if !identity::head_preserved(&current, &result, edit.face) => {
+                Some("얼굴 보호 영역의 위치와 경계를 확인하세요.".to_owned())
+            }
+            "expression" => identity::expression_stats(&current, &result, edit.face)?.issue,
+            "pose"
+                if origin.is_some()
+                    && wardrobe::color_change(&current, edit.face, &result, check.located) =>
+            {
+                Some("채택한 의상과 상의 또는 하의의 색상 차이를 확인하세요.".to_owned())
+            }
+            _ => None,
+        };
+        if let Some(issue) = issue {
+            check.issue = Some(match check.issue {
+                Some(face) => format!("{face} · {issue}"),
+                None => issue,
+            });
+        }
+        Ok(check)
     }
 
     fn run_real(
@@ -229,7 +373,7 @@ impl Engine {
         if existing.is_none() && run.cancelling()? {
             return run.cancelled(false);
         }
-        let version = client.preflight(job)?;
+        let version = client.preflight(job, &verified.settings)?;
         let (prompt_id, events) = if let Some(id) = existing {
             // A restarted worker never replaces an existing ComfyUI session or resends the prompt.
             run.time("reconnect", resumed.elapsed())?;

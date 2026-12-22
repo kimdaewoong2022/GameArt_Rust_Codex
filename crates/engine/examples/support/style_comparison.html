@@ -1,0 +1,24 @@
+<!doctype html>
+<html lang="ko">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>바람곶 항해일지 · 화풍 이미지 비교</title>
+<style>
+body{max-width:1340px;margin:auto;padding:32px;color:#132f40;background:#faf9f3;font:16px/1.65 "Malgun Gothic",sans-serif}
+header{display:flex;align-items:center;gap:4%;padding-bottom:32px}header img{width:min(27vw,240px);display:block;border-radius:5px}
+nav{position:sticky;top:0;z-index:1;background:#153c47;color:white;text-align:center;font-weight:bold;padding:12px 0}
+nav,section div{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:18px}
+h1,h2{line-height:1.35;letter-spacing:-.055em}h2{font-size:21px}small,summary{color:#07695d;font-weight:bold}
+figure{margin:0}figure img{display:block;width:100%;height:auto}.character img{height:min(66vw,74vh);object-fit:contain}
+figcaption,summary{font-size:14px;padding:6px 0}summary{cursor:pointer}section{border-bottom:1px solid #b7c8c4;padding-bottom:18px}
+details p{white-space:pre-wrap;font-size:14px;overflow-wrap:anywhere}
+table{border-collapse:collapse;width:100%;margin:12px 0 24px;text-align:right}th,td{border-bottom:1px solid #bbcecb;padding:6px 12px;font-variant-numeric:tabular-nums}th:first-child{text-align:left}
+@media(max-width:680px){body{padding:10px;font-size:14px}nav,section div{gap:7px}h1{font-size:24px}h2{font-size:18px}}
+</style>
+<header><a href="{{anchor}}"><img src="{{anchor}}" alt="공통 기준 정물화"></a>
+<div><small>해양 어드벤처　/　과슈 일러스트</small><h1>바람곶 항해일지</h1>
+<p>공통 기준은 왼쪽 정물화 한 장입니다. 각 쌍은 동일한 대상 설명, 시드, 크기와 모델을 썼습니다.<br>
+인물이나 장소에 정물화의 사물이 따라오는지, 선과 색감이 어떻게 바뀌는지 비교하세요. 이미지를 누르면 원본이 열립니다.</p></div></header>
+<table><thead><tr><th scope="col">색상 분포의 평균 겹침</th><th scope="col">P0</th><th scope="col">P1</th></tr></thead><tbody>{{palette}}</tbody></table>
+<details><summary>색상 비교 방법과 한계</summary><p>여백의 영향을 줄이기 위해 빨강·초록·파랑 값이 모두 225 이상인 픽셀을 제외했습니다. 각 채널을 8구간으로 나눈 뒤 각 그림에서 512개 색상 구간이 차지하는 비율을 구했습니다. 두 그림의 구간별 비율 중 작은 값을 모두 더해 겹침을 구했고, 표에는 대상 쌍 전체의 평균을 표시했습니다. 100%이면 색상 분포가 같습니다. 선, 질감, 구도나 인물의 일치 여부는 이미지에서 따로 확인하세요.</p></details>
+<nav><span>P0　공통 문구</span><span>P1　공통 문구 + 화풍 이미지</span></nav>

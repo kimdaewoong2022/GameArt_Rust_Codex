@@ -4,39 +4,27 @@ use std::{
     fs::{self, File},
     io::Read,
     path::{Path, PathBuf},
+    sync::LazyLock,
     time::SystemTime,
 };
 
+#[derive(Clone, Copy, serde::Deserialize)]
+#[serde(deny_unknown_fields)]
 pub(crate) struct Weight {
     pub name: &'static str,
     subdir: &'static str,
     filename: &'static str,
     bytes: u64,
+    #[serde(rename = "sha256")]
     pub sha: &'static str,
+    pub url: &'static str,
 }
-pub(crate) const WEIGHTS: [Weight; 3] = [
-    Weight {
-        name: "FLUX.2 Klein 4B",
-        subdir: "diffusion_models",
-        filename: "flux-2-klein-4b.safetensors",
-        bytes: 7_751_105_712,
-        sha: "ec3d4e733a771f61c052fb4856c48b336c55eaf2c65487c2a1faeb9bbda7a343",
-    },
-    Weight {
-        name: "Qwen 3 4B 인코더",
-        subdir: "text_encoders",
-        filename: "qwen_3_4b.safetensors",
-        bytes: 8_044_982_048,
-        sha: "6c671498573ac2f7a5501502ccce8d2b08ea6ca2f661c458e708f36b36edfc5a",
-    },
-    Weight {
-        name: "FLUX.2 VAE",
-        subdir: "vae",
-        filename: "flux2-vae.safetensors",
-        bytes: 336_211_292,
-        sha: "868fe7b343cc8f3a19dbcfcafbc3d5f888802be3f89bd81b65b3621a066ce8f3",
-    },
-];
+
+// The UI and the manual registration script use this same versioned list.
+pub(crate) static WEIGHTS: LazyLock<[Weight; 3]> = LazyLock::new(|| {
+    serde_json::from_str(include_str!("../../../scripts/models.json"))
+        .expect("invalid model manifest")
+});
 
 pub fn hash(bytes: &[u8]) -> String {
     format!("{:x}", Sha256::digest(bytes))
@@ -86,7 +74,7 @@ fn signature(path: &Path, expected: &Weight) -> Result<Signature> {
     let meta = match path.symlink_metadata() {
         Ok(meta) => meta,
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
-            let partial = ["part", "tmp", "crdownload", "download"]
+            let partial = ["part", "partial", "tmp", "crdownload", "download"]
                 .iter()
                 .any(|ext| path.with_extension(format!("safetensors.{ext}")).exists());
             if partial {
@@ -97,6 +85,11 @@ fn signature(path: &Path, expected: &Weight) -> Result<Signature> {
         Err(e) => return Err(e.into()),
     };
     ensure!(meta.is_file(), "일반 파일이 아닙니다.");
+    if meta.len() != expected.bytes {
+        let mut header = [0; 256];
+        let count = File::open(path)?.read(&mut header)?;
+        check_header(&header[..count])?;
+    }
     ensure!(
         meta.len() == expected.bytes,
         "SIZE_MISMATCH · {} / {} 바이트. 원본을 확인하세요.",
@@ -118,6 +111,21 @@ impl Signature {
     }
 }
 
+fn check_header(bytes: &[u8]) -> Result<()> {
+    let text = String::from_utf8_lossy(bytes)
+        .trim_start()
+        .to_ascii_lowercase();
+    ensure!(
+        !text.starts_with("<html") && !text.starts_with("<!doctype"),
+        "HTML_RESPONSE · 웹 페이지가 저장되었습니다. 모델 파일을 직접 받으세요."
+    );
+    ensure!(
+        !text.starts_with("version https://git-lfs.github.com/spec/"),
+        "MODEL_POINTER · 포인터 파일입니다. 원 배포처의 다운로드 링크를 사용하세요."
+    );
+    Ok(())
+}
+
 fn verify(path: &Path, w: &Weight, cache: Option<&Signature>) -> Result<Signature> {
     let sig = signature(path, w)?;
     if cache == Some(&sig) {
@@ -134,12 +142,7 @@ fn verify(path: &Path, w: &Weight, cache: Option<&Signature>) -> Result<Signatur
         }
         if first {
             first = false;
-            let header = String::from_utf8_lossy(&buffer[..n.min(256)]).to_ascii_lowercase();
-            ensure!(
-                !header.trim_start().starts_with("<html")
-                    && !header.trim_start().starts_with("<!doctype"),
-                "HTML_RESPONSE · 모델 대신 웹 페이지가 저장되었습니다."
-            );
+            check_header(&buffer[..n.min(256)])?;
         }
         hasher.update(&buffer[..n]);
     }
@@ -174,21 +177,27 @@ pub(crate) fn default_dir() -> PathBuf {
 }
 
 impl Weight {
-    pub fn check(&self, dir: &Path, cache: Option<&Signature>) -> Result<Signature> {
+    pub fn check(
+        &self,
+        dir: &Path,
+        cache: Option<&Signature>,
+        discover: bool,
+    ) -> Result<Signature> {
         let installed = dir.join(self.subdir).join(self.filename);
         // Also report a downloaded backbone before ComfyUI is installed.
         // When registered, verify the copy that the server will actually use.
         let mut path = installed.clone();
-        if self.filename == WEIGHTS[0].filename {
+        if discover
+            && self.filename == WEIGHTS[0].filename
+            && local_path(&installed).is_ok()
+            && !installed.try_exists()?
+        {
             let download = dirs::download_dir()
                 .into_iter()
                 .chain(roots())
                 .map(|r| r.join(self.filename))
                 .find(|p| local_path(p).is_ok() && p.is_file());
-            if local_path(&installed).is_ok()
-                && !installed.try_exists()?
-                && let Some(p) = download
-            {
+            if let Some(p) = download {
                 path = p;
             }
         }
@@ -202,6 +211,38 @@ impl Weight {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn manual_manifest_matches_workflows_and_downloads() {
+        let required = [
+            ("diffusion_models", "flux-2-klein-4b.safetensors"),
+            ("text_encoders", "qwen_3_4b.safetensors"),
+            ("vae", "flux2-vae.safetensors"),
+        ];
+        for (w, (subdir, filename)) in WEIGHTS.iter().zip(required) {
+            assert_eq!((w.subdir, w.filename), (subdir, filename));
+            assert!(
+                w.bytes > 0 && w.sha.len() == 64 && w.sha.bytes().all(|b| b.is_ascii_hexdigit())
+            );
+            let (_, suffix) = w.url.split_once("/resolve/").unwrap();
+            let (revision, _) = suffix.split_once('/').unwrap();
+            assert!(revision.len() == 40 && revision.bytes().all(|b| b.is_ascii_hexdigit()));
+            assert!(w.url.starts_with("https://huggingface.co/") && w.url.ends_with(filename));
+            for graph in [
+                include_str!("../../../workflows/text_v1.json"),
+                include_str!("../../../workflows/edit_v1.json"),
+            ] {
+                assert!(graph.contains(filename));
+            }
+        }
+    }
+
+    #[test]
+    fn explicit_model_dir_does_not_fall_back_to_downloads() {
+        let d = tempfile::tempdir().unwrap();
+        let err = WEIGHTS[0].check(d.path(), None, false).unwrap_err();
+        assert!(format!("{err:#}").contains("MODEL_MISSING"));
+    }
+
     #[test]
     fn distinguishes_partial_html_size_and_digest() {
         let d = tempfile::tempdir().unwrap();
@@ -217,6 +258,10 @@ mod tests {
         assert!(reason(&w).contains("PARTIAL_FILE"));
         fs::write(&p, b"x").unwrap();
         assert!(reason(&w).contains("SIZE_MISMATCH"));
+        fs::write(&p, b"version https://git-lfs.github.com/spec/v1").unwrap();
+        assert!(reason(&w).contains("MODEL_POINTER"));
+        fs::write(&p, b"<!doctype html><body>not a model").unwrap();
+        assert!(reason(&w).contains("HTML_RESPONSE"));
         fs::write(&p, b"<HTML>").unwrap();
         assert!(reason(&w).contains("HTML_RESPONSE"));
         fs::write(&p, b"abcdef").unwrap();

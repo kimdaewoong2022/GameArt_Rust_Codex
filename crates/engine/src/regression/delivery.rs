@@ -396,6 +396,51 @@ fn latest_review_missing_expired_restricted_revoked_or_corrupt_source_blocks_del
 }
 
 #[test]
+fn approved_style_source_is_verified_across_asset_kinds_before_delivery() {
+    let folder = tempfile::tempdir().unwrap();
+    let (engine, pid, root) = setup(folder.path(), true);
+    let db = &engine.studio;
+    let source = db.derive_reference(&pid, &root.id).unwrap();
+    let project = db
+        .save_project(
+            &pid,
+            gameart_studio::ProjectInput {
+                name: "항구".into(),
+                genre: "어드벤처".into(),
+                aspect: "1:1".into(),
+                style: gameart_studio::Style {
+                    style_reference_id: Some(source.id.clone()),
+                    ..db.style_at(&pid, 1).unwrap()
+                },
+            },
+        )
+        .unwrap();
+    let batch = serde_json::from_value(json!({
+        "batchId":Uuid::new_v4().to_string(),"version":project.version,"kind":"background",
+        "mode":"real","views":[""],"seeds":["12"],"excluded":[],
+        "prompt":"a new harbor","width":512,"height":512,"projectStyle":true
+    }))
+    .unwrap();
+    db.enqueue_batch(&pid, batch).unwrap();
+    let child = db.claim_next(&pid, true).unwrap().unwrap();
+    assert!(child.parent_job_id.is_none());
+    complete(db, &pid, &child, WEIGHTS[0].sha);
+    review(db, &pid, &child.id, "approved");
+    grant_all(db, &pid, &child.id);
+    let publish = |name| deliver(db, &pid, request_for(name, vec![item(&child, "harbor")]));
+    let path = publish("first").unwrap();
+    let log = read_json(&path.join("private/record.json"));
+    assert_eq!(log["assets"][0]["referenceChain"][0]["id"], source.id);
+    fs::write(db.image_path(&pid, &root.id).unwrap(), b"changed").unwrap();
+    assert!(
+        publish("second")
+            .unwrap_err()
+            .to_string()
+            .contains("HASH_MISMATCH")
+    );
+}
+
+#[test]
 fn revoking_a_grandparent_blocks_future_exports_without_changing_published_files() {
     let folder = tempfile::tempdir().unwrap();
     let (engine, pid, root) = setup(folder.path(), true);

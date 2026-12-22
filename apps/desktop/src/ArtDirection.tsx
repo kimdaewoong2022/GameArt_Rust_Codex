@@ -1,15 +1,17 @@
 import { LockKeyhole, LockKeyholeOpen, X } from "lucide-react";
+import { Fragment } from "react";
 import type { Job, Kind } from "./api";
-import type { Draft } from "./plan";
+import { activeLocks, clothingLocks, type Draft } from "./plan";
 
 const fields: Record<Kind, Record<string, [string, string]>> = {
   character: {
     body: ["외형", "athletic build"], proportions: ["비율", "six heads tall"], face: ["얼굴", "round face, amber eyes"],
     hair: ["머리", "short silver hair"], headwear: ["모자·후드", "mustard yellow hood worn up"],
     outfit: ["의상", "green overcoat"], ornaments: ["의상 장식", "three brass buttons, gold trim on both cuffs"],
+    colors: ["색상", "moss green and ochre"],
     weapon: ["무기 형태", "long staff with a crescent tip and a blue gem"], weaponSide: ["무기 위치", "선택 안 함"],
     equipment: ["장비", "brass lantern clipped to the belt"],
-    colors: ["색상", "moss green and ochre"], orientation: ["본인 기준 좌우", "lantern on the left hip"],
+    orientation: ["본인 기준 좌우", "lantern on the left hip"],
   },
   background: {
     place: ["장소", "fishing village"], camera: ["시점", "side view"], time: ["시간대", "afternoon"],
@@ -48,7 +50,9 @@ export function ArtDirection({ draft, parent, patch }: {
 }) {
   const { kind, locks = {}, scene = {} } = draft;
   const character = kind === "character";
-  const count = Object.values(locks).filter(value => value.trim()).length;
+  const changingClothes = draft.identity?.mode === "outfit";
+  const count = Object.values(activeLocks({ identity: draft.identity, locks: { ...locks, ...parent?.locks } }) ?? {})
+    .filter(value => value.trim()).length;
   const toggle = (key: string) => {
     const changed = { locks: { ...locks }, scene: { ...scene } };
     const [from, to] = key in locks ? [changed.locks, changed.scene] : [changed.scene, changed.locks];
@@ -57,21 +61,26 @@ export function ArtDirection({ draft, parent, patch }: {
     patch(changed);
   };
   return <div className="direction">
-    {draft.parentJobId && <p className="accent">기준본 {draft.parentJobId.slice(0, 8)} · 기준본에서 고정한 값은 유지됩니다.</p>}
+    {draft.parentJobId && <p className="accent">기준본 {draft.parentJobId.slice(0, 8)} · {changingClothes
+      ? "의상·장식·색상 외의 고정 요소는 유지됩니다." : "기준본에서 고정한 값은 유지됩니다."}</p>}
     {draft.revisionOf && <div className="row">
       <p className="warn">수정 대상 {draft.revisionOf.slice(0, 8)} · 검수 지시를 최종 문구에서 확인하세요.</p>
       <button className="icon" title="수정 연결 해제" aria-label="수정 연결 해제" onClick={() => patch({ revisionOf: undefined })}><X /></button>
     </div>}
     <details>
       <summary>{character ? "캐릭터 고정 요소" : "배경 구도와 플레이 영역"} <small>고정 {count}개</small></summary>
-      <p>{character ? "장식의 수와 위치, 무기의 형태와 색, 장비의 부착 방식을 적으세요. 좌우는 캐릭터 본인을 기준으로 합니다." :
+      <p>{character ? "얼굴과 머리의 특징, 체형과 비율을 적으세요. 장비의 좌우는 캐릭터 본인을 기준으로 합니다." :
         "장면 설명은 영문으로 입력하세요. 자물쇠를 누르면 파생 작업에도 같은 값을 유지합니다."}</p>
       <div className="form-grid">
         {Object.entries(fields[kind]).map(([key, [label, placeholder]]) => {
+          if (changingClothes && clothingLocks.includes(key)) return null;
           const inherited = parent?.locks?.[key];
           const locked = character || key in locks;
           const value = inherited || (locked ? locks : scene)[key] || "";
-          return <div key={key}>
+          const heading = key === "body" ? "인물 고정" : key === "outfit" ? "의상 고정" : key === "weapon" ? "장비 고정" : "";
+          return <Fragment key={key}>
+            {heading && <strong className="span accent">{heading}</strong>}
+            <div>
             <label htmlFor={`art-${key}`}>{label}{inherited && <small>기준본 고정</small>}</label>
             <div className="flex">
               {key === "weaponSide" ? <select id="art-weaponSide" disabled={!!inherited} value={value}
@@ -88,7 +97,8 @@ export function ArtDirection({ draft, parent, patch }: {
                 {locked ? <LockKeyhole /> : <LockKeyholeOpen />}
               </button>}
             </div>
-          </div>;
+            </div>
+          </Fragment>;
         })}
       </div>
     </details>

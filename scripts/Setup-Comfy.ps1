@@ -1,19 +1,59 @@
-# Windows + NVIDIA, explicit installation only. No global Python or driver changes.
-[CmdletBinding()]
+#Requires -Version 7.0
+# Windows x64. Each backend uses a separate venv. No model downloads or global installs.
+[CmdletBinding(DefaultParameterSetName='Setup')]
 param(
+    [Parameter(ParameterSetName='Setup')]
+    [Parameter(ParameterSetName='Runtime')]
     [string] $Python = 'python',
-    [string] $Model
+
+    [Parameter(ParameterSetName='Setup')]
+    [Parameter(ParameterSetName='Runtime')]
+    [ValidateSet('cuda', 'cpu', 'xpu')] [string] $Backend = 'cuda',
+
+    [Parameter(ParameterSetName='Setup')]
+    [Parameter(ParameterSetName='Runtime')]
+    [ValidateRange(0, 65535)] [int] $CudaDevice,
+
+    [Parameter(ParameterSetName='Setup')]
+    [Parameter(ParameterSetName='Verify')]
+    [Parameter(ParameterSetName='Register')]
+    [string] $ModelDir,
+
+    [Parameter(ParameterSetName='Setup')]
+    [Parameter(ParameterSetName='Verify')]
+    [Parameter(ParameterSetName='Register')]
+    [string] $Model,
+
+    [Parameter(ParameterSetName='Setup')]
+    [Parameter(ParameterSetName='Register')]
+    [switch] $CopyModels,
+
+    [Parameter(Mandatory, ParameterSetName='Verify')] [switch] $VerifyOnly,
+    [Parameter(Mandatory, ParameterSetName='Register')] [switch] $RegisterOnly,
+    [Parameter(Mandatory, ParameterSetName='Runtime')] [switch] $RuntimeOnly
 )
 $ErrorActionPreference = 'Stop'
 $root = Split-Path -Parent $PSScriptRoot
 $runtime = Join-Path $root '.runtime'
 $comfy = Join-Path $runtime 'ComfyUI'
-$venv = Join-Path $runtime 'venv'
+$Backend = $Backend.ToLowerInvariant()
+if ($Backend -ne 'cuda' -and $PSBoundParameters.ContainsKey('CudaDevice')) {
+    throw '-CudaDevice requires -Backend cuda.'
+}
+$environment = if ($Backend -eq 'cuda') { 'venv' } else { "venv-$Backend" }
+$venv = Join-Path $runtime $environment
 $py = Join-Path $venv 'Scripts/python.exe'
 $constraints = Join-Path $PSScriptRoot 'comfy-constraints.txt'
-$mainName = 'flux-2-klein-4b.safetensors'
-$mainSha = 'ec3d4e733a771f61c052fb4856c48b336c55eaf2c65487c2a1faeb9bbda7a343'
-$revision = '5b3abca5c0dc1ecd4eaf3340868d09063fc1c965'
+$weights = Get-Content -Raw -LiteralPath (Join-Path $PSScriptRoot 'models.json') | ConvertFrom-Json
+$models = Join-Path $comfy 'models'
+if ($weights.Count -ne 3) { throw 'Invalid model manifest' }
+foreach ($weight in $weights) {
+    if ($weight.subdir -cnotin 'diffusion_models','text_encoders','vae' -or
+        $weight.filename -cnotmatch '^[a-z0-9_-]+\.safetensors$' -or
+        $weight.sha256 -cnotmatch '^[a-f0-9]{64}$' -or $weight.bytes -le 0) {
+        throw 'Invalid model manifest entry'
+    }
+}
 
 function Assert-PlainPath([string] $Path) {
     $current = [IO.Path]::GetFullPath($Path)
@@ -29,39 +69,116 @@ function Assert-PlainPath([string] $Path) {
     }
 }
 
-function Assert-ModelFile([string] $Path, [long] $Size, [string] $Sha) {
+function Assert-ModelFile([string] $Path, $Weight) {
     Assert-PlainPath $Path
-    $file = Get-Item -LiteralPath $Path
-    if ($file.PSIsContainer -or $file.Length -ne $Size -or
-        (Get-FileHash -LiteralPath $Path -Algorithm SHA256).Hash -ne $Sha) {
-        throw "Unexpected file length or SHA-256: $Path"
+    if (!(Test-Path -LiteralPath $Path -PathType Leaf)) {
+        foreach ($ext in 'part','partial','tmp','crdownload','download') {
+            if (Test-Path -LiteralPath "$Path.$ext") { throw "PARTIAL_FILE · $Path.$ext" }
+        }
+        throw "MODEL_MISSING · $Path"
     }
-    Write-Host "Verified $($file.Name) ($Size bytes)"
+    $file = Get-Item -LiteralPath $Path
+    if ($file.Length -ne $Weight.bytes) {
+        $head = [byte[]]::new(256)
+        $stream = [IO.File]::OpenRead($Path)
+        try { $count = $stream.Read($head, 0, $head.Length) } finally { $stream.Dispose() }
+        $text = [Text.Encoding]::UTF8.GetString($head, 0, $count).TrimStart()
+        if ($text -match '^<(html|!doctype)') { throw "HTML_RESPONSE · $Path" }
+        if ($text -like 'version https://git-lfs.github.com/spec/*') { throw "MODEL_POINTER · $Path" }
+        throw "SIZE_MISMATCH · $Path · $($file.Length) / $($Weight.bytes) bytes"
+    }
+    if ((Get-FileHash -LiteralPath $Path -Algorithm SHA256).Hash -ne $Weight.sha256) {
+        throw "HASH_MISMATCH · $Path · SHA-256 $($Weight.sha256)"
+    }
+    Write-Host "Verified $Path ($($file.Length) bytes)"
 }
 
-function Install-KleinFile([string] $Relative, [long] $Size, [string] $Sha) {
-    $target = Join-Path $comfy "models/$Relative"
+function Get-ModelPlan {
+    $errors = @()
+    foreach ($w in $weights) {
+        $name = $w.filename
+        $relative = "$($w.subdir)/$name"
+        $target = Join-Path $models $relative
+        try {
+            # Existing registrations take precedence. For verification an explicit
+            # input folder must be checked on its own, even on a developer's PC.
+            $source = $target
+            $override = $Model -and $w.subdir -eq 'diffusion_models'
+            if (!$VerifyOnly -or !($ModelDir -or $override)) { Assert-PlainPath $target }
+            if (($VerifyOnly -and ($ModelDir -or $override)) -or !(Test-Path -LiteralPath $target)) {
+                if ($override) {
+                    $source = $ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath($Model)
+                    if ([IO.Path]::GetFileName($source) -cne $name) { throw "Expected $name · $source" }
+                } elseif ($ModelDir) {
+                    $dir = $ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath($ModelDir)
+                    Assert-PlainPath $dir
+                    $source = Join-Path $dir $name
+                    if (!(Test-Path -LiteralPath $source) -and (Test-Path -LiteralPath (Join-Path $dir $w.subdir))) {
+                        $source = Join-Path $dir $relative
+                    }
+                } else {
+                    $source = Join-Path $HOME "Downloads/$name"
+                    if (!(Test-Path -LiteralPath $source) -and (Test-Path -LiteralPath (Join-Path $root $name))) {
+                        $source = Join-Path $root $name
+                    }
+                }
+            }
+            Assert-ModelFile $source $w
+            if ($source -ne $target -and !$VerifyOnly) {
+                if (!$CopyModels -and [IO.Path]::GetPathRoot($source) -ne [IO.Path]::GetPathRoot($target)) {
+                    throw '다른 드라이브에 등록하려면 -CopyModels 를 지정하세요.'
+                }
+                [pscustomobject]@{ Source=$source; Target=$target; Weight=$w }
+            }
+        } catch {
+            $errors += "$($_.Exception.Message) · models/$relative · $($w.url)"
+        }
+    }
+    if ($errors.Count) { throw ("모델 파일을 직접 준비하세요. " + [Environment]::NewLine + ($errors -join [Environment]::NewLine)) }
+}
+
+function Register-ModelFile($Entry) {
+    $target = $Entry.Target
     Assert-PlainPath $target
-    if (Test-Path -LiteralPath $target) {
-        Assert-ModelFile $target $Size $Sha
+    [void][IO.Directory]::CreateDirectory([IO.Path]::GetDirectoryName($target))
+    Assert-PlainPath $Entry.Source
+    if ($CopyModels) {
+        # Create the temporary file exclusively. Only publish a verified copy.
+        $temp = "$target.$([guid]::NewGuid()).part"
+        $outFile = [IO.File]::Open($temp, 'CreateNew', 'Write', 'None')
+        try {
+            try {
+                $source = [IO.File]::OpenRead($Entry.Source)
+                try { $source.CopyTo($outFile) } finally { $source.Dispose() }
+            } finally { $outFile.Dispose() }
+            Assert-ModelFile $temp $Entry.Weight
+            [IO.File]::Move($temp, $target)
+        } finally {
+            if ([IO.File]::Exists($temp)) { [IO.File]::Delete($temp) }
+        }
+    } else {
+        try {
+            New-Item -ItemType HardLink -Path $target -Target $Entry.Source | Out-Null
+        } catch {
+            throw "하드 링크 등록 실패 · $target · 복사하려면 -CopyModels 를 지정하세요. $($_.Exception.Message)"
+        }
+    }
+    Write-Host "Registered $target"
+}
+
+if (!$RuntimeOnly) {
+    # Validate all files before creating directories, cloning, installing, or linking.
+    $plan = @(Get-ModelPlan)
+    if ($VerifyOnly) { return }
+    if ($RegisterOnly) {
+        if (!(Test-Path -LiteralPath (Join-Path $comfy 'main.py') -PathType Leaf)) {
+            throw '전용 ComfyUI가 없습니다. 먼저 -RuntimeOnly 로 준비하세요.'
+        }
+        foreach ($entry in $plan) { Register-ModelFile $entry }
         return
     }
-    $url = "https://huggingface.co/Comfy-Org/Flux-2-Klein-4B/resolve/$revision/split_files/$Relative"
-    $temp = "$target.$([guid]::NewGuid()).part"
-    & curl.exe --fail --location --proto '=https' --retry 3 --connect-timeout 15 --output $temp $url
-    if ($LASTEXITCODE) { throw "Download failed. Incomplete file: $temp" }
-    Assert-ModelFile $temp $Size $Sha
-    [IO.File]::Move($temp, $target)
 }
 
-if (!$Model) {
-    $Model = Join-Path $HOME "Downloads/$mainName"
-    if (!(Test-Path -LiteralPath $Model)) { $Model = Join-Path $root $mainName }
-}
-if ((Split-Path -Leaf $Model) -cne $mainName) { throw "Expected $mainName" }
-Assert-PlainPath ($ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath($Model))
-$Model = (Get-Item -LiteralPath $Model).FullName
-Assert-ModelFile $Model 7751105712 $mainSha
 Assert-PlainPath $comfy
 Assert-PlainPath $py
 if (!(Test-Path -LiteralPath $runtime)) {
@@ -78,14 +195,6 @@ if ($LASTEXITCODE -or $commit -ne '81ede5430d11d1b4020e8bf0d84fbf990896696e') {
 & git -C $comfy diff --quiet HEAD --
 if ($LASTEXITCODE) { throw 'Local ComfyUI files changed. Check them before continuing.' }
 
-$target = Join-Path $comfy "models/diffusion_models/$mainName"
-Assert-PlainPath $target
-if (Test-Path -LiteralPath $target) {
-    Assert-ModelFile $target 7751105712 $mainSha
-} else {
-    # Same NTFS volume. The original is neither moved nor downloaded.
-    New-Item -ItemType HardLink -Path $target -Target $Model | Out-Null
-}
 if (!(Test-Path -LiteralPath $venv)) {
     & $Python -c 'import sys; sys.exit(sys.version_info[:2] != (3, 12))'
     if ($LASTEXITCODE) { throw 'Pass a Python 3.12 executable with -Python' }
@@ -94,15 +203,35 @@ if (!(Test-Path -LiteralPath $venv)) {
 }
 & $py -c 'import sys; sys.exit(sys.prefix == sys.base_prefix or sys.version_info[:2] != (3, 12))'
 if ($LASTEXITCODE) { throw 'Expected a Python 3.12 virtual environment' }
-& $py -m pip install -c $constraints torch torchvision --index-url https://download.pytorch.org/whl/cu130
-if ($LASTEXITCODE) { throw 'PyTorch CUDA installation failed' }
-& $py -m pip install -c $constraints -r (Join-Path $comfy 'requirements.txt')
-if ($LASTEXITCODE) { throw 'ComfyUI dependencies failed' }
-& $py -m pip check
-if ($LASTEXITCODE) { throw 'Inconsistent Python dependencies' }
-& $py -c 'import torch; print(torch.__version__, torch.cuda.get_device_name(0))'
-if ($LASTEXITCODE) { throw 'Check NVIDIA GPU driver and CUDA runtime' }
+$wheel = if ($Backend -eq 'cuda') { 'cu130' } else { $Backend }
+$temporary = $null
+try {
+    if ($Backend -ne 'cuda') {
+        # Keep the tested base versions and every non-torch constraint unchanged.
+        $pins = Get-Content -LiteralPath $constraints -Encoding utf8
+        $pattern = '^(torch|torchvision)==([0-9.]+)\+cu130$'
+        if (($pins -cmatch $pattern).Count -ne 2) { throw 'Unexpected torch constraints.' }
+        $pins = $pins -creplace $pattern, ('$1==$2+' + $wheel)
+        $temporary = [IO.Path]::GetTempFileName()
+        [IO.File]::WriteAllLines($temporary, $pins, [Text.UTF8Encoding]::new($false))
+        $constraints = $temporary
+    }
+    & $py -m pip install -c $constraints torch torchvision --index-url "https://download.pytorch.org/whl/$wheel"
+    if ($LASTEXITCODE) { throw "PyTorch $Backend installation failed" }
+    & $py -m pip install -c $constraints -r (Join-Path $comfy 'requirements.txt')
+    if ($LASTEXITCODE) { throw 'ComfyUI dependencies failed' }
+    & $py -m pip check
+    if ($LASTEXITCODE) { throw 'Inconsistent Python dependencies' }
+} finally {
+    if ($temporary) { Remove-Item -LiteralPath $temporary -Force }
+}
+$deviceArgs = @{ Backend = $Backend }
+if ($PSBoundParameters.ContainsKey('CudaDevice')) { $deviceArgs.CudaDevice = $CudaDevice }
+& (Join-Path $PSScriptRoot 'Start-Comfy.ps1') -CheckOnly @deviceArgs
 
-Install-KleinFile 'text_encoders/qwen_3_4b.safetensors' 8044982048 '6c671498573ac2f7a5501502ccce8d2b08ea6ca2f661c458e708f36b36edfc5a'
-Install-KleinFile 'vae/flux2-vae.safetensors' 336211292 '868fe7b343cc8f3a19dbcfcafbc3d5f888802be3f89bd81b65b3621a066ce8f3'
-Write-Host 'Setup complete. Run scripts/Start-Comfy.ps1 in a separate terminal.'
+if ($RuntimeOnly) {
+    Write-Host 'Runtime ready. Register local weights with -RegisterOnly -ModelDir <folder>.'
+} else {
+    foreach ($entry in $plan) { Register-ModelFile $entry }
+    Write-Host "Setup complete. Run scripts/Start-Comfy.ps1 -Backend $Backend in a separate terminal."
+}

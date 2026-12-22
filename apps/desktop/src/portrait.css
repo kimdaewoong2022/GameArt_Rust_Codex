@@ -5,6 +5,16 @@
   background: var(--surface);
   border-radius: 10px;
 }
+.identity-tip, .identity-editor > p, .identity-editor > .segmented { margin-top: 8px; }
+.identity-editor .portrait-frame { margin-bottom: 12px; }
+.identity-editor { container-type: inline-size; }
+.identity-editor .row { flex-wrap: wrap; }
+.identity-editor .segmented { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); }
+.identity-editor .segmented button { gap: 5px; padding-inline: 3px; }
+@container (width < 410px) {
+  .identity-editor .segmented { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+}
+.identity-editor .row svg { width: 15px; height: 15px; }
 .portrait-preview:not([hidden]) {
   display: grid;
   align-items: center;

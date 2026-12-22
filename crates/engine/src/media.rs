@@ -17,19 +17,23 @@ use tempfile::{Builder, NamedTempFile};
 mod composite;
 
 pub(super) fn decode(bytes: &[u8], job: &Job) -> Result<DynamicImage> {
+    decode_size(bytes, (job.width, job.height))
+}
+
+fn decode_size(bytes: &[u8], size: (u32, u32)) -> Result<DynamicImage> {
     ensure!(
         bytes.len() as u64 <= MAX_PNG && bytes.get(0..8) == Some(b"\x89PNG\r\n\x1a\n"),
         "PNG 파일 형식 오류"
     );
     let mut reader = ImageReader::with_format(Cursor::new(bytes), ImageFormat::Png);
     let mut limits = Limits::default();
-    limits.max_image_width = Some(job.width.min(1536));
-    limits.max_image_height = Some(job.height.min(1536));
+    limits.max_image_width = Some(size.0.min(1536));
+    limits.max_image_height = Some(size.1.min(1536));
     limits.max_alloc = Some(64 * 1024 * 1024);
     reader.limits(limits);
     let image = reader.decode().context("PNG 디코딩 실패")?;
     ensure!(
-        (image.width(), image.height()) == (job.width, job.height),
+        (image.width(), image.height()) == size,
         "출력 크기가 요청과 일치하지 않습니다."
     );
     Ok(image)
@@ -45,7 +49,7 @@ fn read_png(path: PathBuf) -> Result<Vec<u8>> {
 }
 
 pub(crate) fn save(studio: &Studio, pid: &str, job: &Job, bytes: &[u8]) -> Result<String> {
-    let generated = decode(bytes, job)?;
+    let generated = decode_size(bytes, crate::graph::server_size(job))?;
     let composite = composite::png(studio, pid, job, generated)?;
     let bytes = composite.as_deref().unwrap_or(bytes);
     let digest = hash(bytes);
@@ -175,7 +179,12 @@ pub fn export_png(
         .as_deref()
         .map(|rid| crate::reference::checked(studio, pid, rid).map(|(source, _)| source))
         .transpose()?;
-    let log = json!({"purpose":"internal_preview","job":job,"reference":reference,"reviewHistory":reviews,
+    let style_reference = job
+        .style_reference_id
+        .as_deref()
+        .map(|rid| crate::reference::checked(studio, pid, rid).map(|(source, _)| source))
+        .transpose()?;
+    let log = json!({"purpose":"internal_preview","job":job,"reference":reference,"styleReference":style_reference,"reviewHistory":reviews,
         "actor":proof.actor,"evidence":proof.evidence,"checkedWeights":WEIGHTS.iter().map(|w|
             json!({"name":w.name,"sha256":w.sha})).collect::<Vec<_>>(),
         "file":filename,"outputSha256":hash(&clean)});
@@ -206,6 +215,54 @@ pub fn export_png(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn expression_accepts_only_face_tile_but_saves_and_recovers_full_body() {
+        use image::{Rgb, RgbImage};
+        use uuid::Uuid;
+        let folder = tempfile::tempdir().unwrap();
+        let studio = Studio::open(folder.path()).unwrap();
+        let pid = studio
+            .create_project(
+                serde_json::from_value(json!({
+                    "name":"표정", "genre":"RPG", "aspect":"2:3",
+                    "style":{"palette":"","line":"","detail":"","lighting":"","exclusions":""}
+                }))
+                .unwrap(),
+            )
+            .unwrap()
+            .id;
+        let png = |w, h, color| {
+            let mut bytes = Cursor::new(Vec::new());
+            RgbImage::from_pixel(w, h, Rgb([color; 3]))
+                .write_to(&mut bytes, ImageFormat::Png)
+                .unwrap();
+            bytes.into_inner()
+        };
+        let body = png(512, 768, 215);
+        let source =
+            crate::import_reference(&studio, &pid, "coat.png", &STANDARD.encode(&body), true)
+                .unwrap();
+        studio.enqueue_batch(&pid, serde_json::from_value(json!({
+            "batchId":Uuid::new_v4().to_string(),"mode":"real","version":1,
+            "kind":"character","referenceId":source.id,"width":512,"height":768,
+            "identity":{"anchorId":source.id,"mode":"expression","face":{"x":156,"y":20,"size":200}},
+            "seeds":["44"],"views":[gameart_studio::CHARACTER_VIEWS[3]],
+            "prompt":"Smile.","excluded":[],"lowMemory":true
+        })).unwrap()).unwrap();
+        let job = studio.claim_next(&pid, true).unwrap().unwrap();
+        let tile = png(512, 512, 20);
+        assert!(decode(&tile, &job).is_err());
+        assert!(save(&studio, &pid, &job, &body).is_err());
+        let digest = save(&studio, &pid, &job, &tile).unwrap();
+        assert_eq!(save(&studio, &pid, &job, &tile).unwrap(), digest);
+        let saved = read_png(studio.image_path(&pid, &job.id).unwrap()).unwrap();
+        let result = decode(&saved, &job).unwrap().into_rgb8();
+        assert_eq!(result.dimensions(), (512, 768));
+        assert_eq!(result.get_pixel(256, 150), &Rgb([20; 3]));
+        assert_eq!(result.get_pixel(256, 250), &Rgb([215; 3]));
+    }
+
     #[test]
     fn only_safe_basenames() {
         for bad in [

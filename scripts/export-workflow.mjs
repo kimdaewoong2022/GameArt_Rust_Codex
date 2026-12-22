@@ -87,3 +87,15 @@ const manifest = {
 }
 writeFileSync(path + '.manifest.json', json(manifest))
 console.log(manifest.sha256)
+if (edit) {
+  // Generate the low-memory variant from the same verified source. Keep all
+  // node IDs and transform wiring compatible with the original edit recipe.
+  const scale = api[byType('ImageScaleToTotalPixels')].inputs
+  assert.equal(scale.megapixels, 1)
+  scale.megapixels = 0.5
+  const variant = json(api)
+  const spec = { ...manifest, sha256: sha(variant), profile: 'edit_low_memory_v1' }
+  writeFileSync('workflows/edit_low_memory_v1.json', variant)
+  writeFileSync('workflows/edit_low_memory_v1.manifest.json', json(spec))
+  console.log(spec.sha256)
+}

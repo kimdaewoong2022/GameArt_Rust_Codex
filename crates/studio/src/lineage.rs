@@ -30,6 +30,14 @@ const BACKGROUND: &[&str] = &[
     "playArea",
 ];
 
+fn released_locks(batch: &Batch) -> &'static [&'static str] {
+    if batch.identity.as_ref().is_some_and(|i| i.mode == "outfit") {
+        &["outfit", "ornaments", "colors"]
+    } else {
+        &[]
+    }
+}
+
 pub(super) fn prompt(batch: &Batch, feedback: Option<&ReviewInput>) -> Result<String> {
     let mut prompt = batch.prompt.trim().to_owned();
     if prompt.is_empty() {
@@ -70,9 +78,24 @@ pub(super) fn prompt(batch: &Batch, feedback: Option<&ReviewInput>) -> Result<St
                     "배경 변경 내용이 기준본의 고정 요소와 충돌합니다.",
                 ));
             }
-            details.push(format!("{key} = {value}"));
+            // Store body and equipment locks on the job, but do not ask the
+            // expression pass to draw them inside a close-up of the face.
+            if batch
+                .identity
+                .as_ref()
+                .is_some_and(|i| i.mode == "expression")
+                && !matches!(key.as_str(), "face" | "hair" | "headwear")
+            {
+                continue;
+            }
+            // Standalone previews may still contain the original wardrobe.
+            if !released_locks(batch).contains(&key.as_str()) {
+                details.push(format!("{key} = {value}"));
+            }
         }
-        prompt.push_str(&format!(" {heading} ({}).", details.join(", ")));
+        if !details.is_empty() {
+            prompt.push_str(&format!(" {heading} ({}).", details.join(", ")));
+        }
     }
     if let Some(review) = feedback {
         prompt.push_str(&format!(" Apply this revision. {}", review.notes.trim()));
@@ -93,6 +116,9 @@ fn inherit(batch: &mut Batch, source: Job) -> Result<()> {
         ));
     }
     for (key, value) in source.locks {
+        if released_locks(batch).contains(&key.as_str()) {
+            continue;
+        }
         if batch.locks.get(&key).is_some_and(|v| v != &value) {
             return Err(Error::Invalid("기준본의 잠금값을 변경할 수 없습니다."));
         }
@@ -114,6 +140,11 @@ impl Studio {
     ) -> Result<Option<ReviewInput>> {
         if batch.mode == "real" {
             crate::rights::check_planning(conn, &batch.trend_ids)?;
+        }
+        // Old saved settings can contain the original wardrobe in the draft
+        // as well as in the parent recipe. Release only those three fields.
+        for &key in released_locks(batch) {
+            batch.locks.remove(key);
         }
         let mut feedback = None;
         if let Some(jid) = batch.revision_of.as_deref() {
@@ -148,6 +179,13 @@ impl Studio {
         let parent = if let Some(rid) = &batch.reference_id {
             self.checked_reference(conn, pid, rid)?;
             let source = confirmed(conn, rid)?;
+            if let Some(identity) = &batch.identity
+                && !identity.fits(source.width, source.height, batch.width, batch.height)
+            {
+                return Err(Error::Invalid(
+                    "기준본 안에 64px 이상의 정사각형으로 얼굴을 지정하고 출력 비율은 기준본과 3% 이내로 맞추세요.",
+                ));
+            }
             if !batch.rear_patches.is_empty()
                 && !crate::rear_aspect_fits(source.width, source.height, batch.width, batch.height)
             {
@@ -173,6 +211,14 @@ impl Studio {
         }
         if let Some(jid) = parent {
             let source = job(conn, &jid)?;
+            if let (Some(edit), Some(parent)) = (&batch.identity, &source.identity)
+                && !(parent.mode == "outfit"
+                    || (parent.mode == "pose" && edit.mode == "expression"))
+            {
+                return Err(Error::Invalid(
+                    "포즈에서 표정만 바꿀 수 있습니다. 새 포즈나 의상은 채택한 의상 또는 최초 기준본에서 시작하세요.",
+                ));
+            }
             if source.latest_review_status.as_deref() != Some("approved") {
                 return Err(Error::Invalid("기준본의 채택 상태를 확인하세요."));
             }

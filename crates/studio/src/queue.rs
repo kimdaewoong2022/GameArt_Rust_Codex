@@ -1,5 +1,9 @@
 use rusqlite::{Connection, OptionalExtension, Row, TransactionBehavior::Immediate, params};
 
+fn memory_failure(message: &str) -> bool {
+    message.contains("GPU_OOM") || message.contains("RAM_OOM")
+}
+
 fn retry_seed(seed: u64, view: &str) -> u64 {
     let offset = crate::CHARACTER_VIEWS
         .iter()
@@ -16,13 +20,14 @@ fn retry_seeds_are_distinct_even_at_the_seed_limit() {
 }
 
 use crate::{
-    Batch, Combo, Error, Job, Output, Result, Snapshot, Studio, check_file, id,
-    model::preview_with_feedback, now, project,
+    Batch, Combo, Error, Job, Output, Result, ReviewInput, Snapshot, Studio, check_file, id,
+    model::compose_batch, now, project,
 };
 
 const JOB_SQL: &str = "
 SELECT j.id, j.batch_id, r.version, r.kind, r.mode, j.view, j.seed_text, j.prompt,
-       r.width, r.height, j.state, j.sequence, j.attempt, j.error, j.created_at, a.output_json,
+       coalesce(s.width,r.width),coalesce(s.height,r.height),
+       j.state, j.sequence, j.attempt, j.error, j.created_at, a.output_json,
        coalesce(json_extract(r.batch_json, '$.trendIds'), '[]'), r.reference_id,
        coalesce(m.cancel_requested,0),m.progress_json,coalesce(m.timings_json,'{}'),d.original_id,
        (SELECT json_extract(v.input_json,'$.status') FROM reviews v WHERE v.asset_id=a.id ORDER BY v.rowid DESC LIMIT 1),
@@ -32,16 +37,41 @@ SELECT j.id, j.batch_id, r.version, r.kind, r.mode, j.view, j.seed_text, j.promp
        coalesce(json_extract(r.batch_json,'$.mirrorRear'),0),
        json_extract(r.batch_json,'$.faceMask'),
        coalesce(json_extract(r.batch_json,'$.rearPatches'),'[]'),
-       (SELECT coalesce(verdict,'검사 대기') FROM character_checks WHERE job_id=j.id),
-       (SELECT retry_of FROM character_checks WHERE job_id=j.id)
+       CASE WHEN c.job_id IS NOT NULL THEN coalesce(c.verdict,'검사 대기') END,
+       coalesce(c.retry_of,source_check.retry_of),
+       coalesce(json_extract(r.batch_json,'$.lowMemory'),0),
+       coalesce(json_extract(r.batch_json,'$.projectStyle'),0),
+       json_extract(r.batch_json,'$.identity'),
+       json_extract(style.input_json,'$.style.styleReferenceId')
 FROM jobs j JOIN recipes r ON r.batch_id=j.batch_id LEFT JOIN assets a ON a.job_id=j.id
+LEFT JOIN style_revisions style ON style.version=r.version AND json_extract(r.batch_json,'$.projectStyle')
 LEFT JOIN attempts t ON t.job_id=j.id AND t.attempt_no=j.attempt AND j.state!='queued'
 LEFT JOIN attempt_metrics m ON m.attempt_id=t.id
 LEFT JOIN reductions d ON d.job_id=j.id
+LEFT JOIN reduction_sizes s ON s.job_id=j.id
+LEFT JOIN reduction_trials rt ON rt.job_id=j.id
+LEFT JOIN character_checks c ON c.job_id=j.id
+LEFT JOIN character_checks source_check ON source_check.job_id=rt.root_id
 LEFT JOIN lineage l ON l.batch_id=j.batch_id
 LEFT JOIN trashed_assets trash ON trash.job_id=j.id";
 
 fn read_job(row: &Row<'_>) -> Result<Job> {
+    let identity = row
+        .get::<_, Option<String>>(37)?
+        .as_deref()
+        .map(serde_json::from_str)
+        .transpose()?;
+    let mut quality: Option<String> = row.get(33)?;
+    let mut identity_match = None;
+    let mut identity_score = None;
+    if identity.is_some()
+        && let Some(raw) = quality.as_deref().filter(|v| v.starts_with('{'))
+    {
+        let check: crate::identity::IdentityCheck = serde_json::from_str(raw)?;
+        quality = Some(check.label());
+        identity_match = check.matched;
+        identity_score = check.matched.map(|_| check.score);
+    }
     let view: String = row.get(5)?;
     let mirror_rear = crate::is_rear_view(&view) && row.get::<_, bool>(30)?;
     let rear_patches = if mirror_rear {
@@ -100,8 +130,14 @@ fn read_job(row: &Row<'_>) -> Result<Job> {
         locks: serde_json::from_str(&row.get::<_, String>(26)?)?,
         scene: serde_json::from_str(&row.get::<_, String>(27)?)?,
         trashed_at: row.get(28)?,
-        quality: row.get(33)?,
+        quality,
+        identity,
+        identity_match,
+        identity_score,
         retry_of: row.get(34)?,
+        low_memory: row.get(35)?,
+        project_style: row.get(36)?,
+        style_reference_id: row.get(38)?,
         output: row
             .get::<_, Option<String>>(15)?
             .as_deref()
@@ -119,7 +155,7 @@ pub(super) fn job(conn: &Connection, jid: &str) -> Result<Job> {
     )
 }
 
-fn paused(conn: &Connection) -> Result<bool> {
+pub(super) fn paused(conn: &Connection) -> Result<bool> {
     Ok(conn.query_row("SELECT paused FROM projects", [], |r| r.get(0))?)
 }
 
@@ -174,6 +210,7 @@ impl Studio {
         Ok(Snapshot {
             project: project(&tx)?,
             paused: paused(&tx)?,
+            reduction_offer: crate::monitoring::reduction_offer(&tx)?,
             jobs,
         })
     }
@@ -183,8 +220,22 @@ impl Studio {
     }
 
     pub fn pause_queue(&self, pid: &str, paused: bool) -> Result<()> {
-        self.connection(pid)?
-            .execute("UPDATE projects SET paused=?1", [paused])?;
+        let mut conn = self.connection(pid)?;
+        let tx = conn.transaction_with_behavior(Immediate)?;
+        if !paused {
+            if crate::monitoring::reduction_offer(&tx)?.is_some() {
+                return Err(Error::Invalid(
+                    "남은 작업에도 축소한 크기를 적용할지 먼저 선택하세요.",
+                ));
+            }
+            // All remaining targets may have been cancelled during the pause.
+            tx.execute(
+                "UPDATE reduction_trials SET decision='keep' WHERE decision='pending'",
+                [],
+            )?;
+        }
+        tx.execute("UPDATE projects SET paused=?1", [paused])?;
+        tx.commit()?;
         Ok(())
     }
 
@@ -195,24 +246,32 @@ impl Studio {
     pub fn preview(&self, pid: &str, batch: &Batch) -> Result<Vec<Combo>> {
         let mut conn = self.connection(pid)?;
         let tx = conn.transaction()?;
-        let mut draft = batch.clone();
-        let feedback = self.prepare(&tx, pid, &mut draft)?;
-        preview_with_feedback(&draft, feedback.as_ref())
+        let (combos, _) = self.prepare_batch(&tx, pid, &mut batch.clone())?;
+        Ok(combos)
+    }
+
+    fn prepare_batch(
+        &self,
+        conn: &Connection,
+        pid: &str,
+        batch: &mut Batch,
+    ) -> Result<(Vec<Combo>, Option<ReviewInput>)> {
+        let feedback = self.prepare(conn, pid, batch)?;
+        let style = batch
+            .project_style
+            .then(|| crate::style::revision(conn, pid, batch.version))
+            .transpose()?;
+        if let Some(rid) = style.as_ref().and_then(|s| s.style_reference_id.as_ref()) {
+            self.checked_reference(conn, pid, rid)?;
+        }
+        let combos = compose_batch(batch, feedback.as_ref(), style.as_ref())?;
+        Ok((combos, feedback))
     }
 
     pub fn enqueue_batch(&self, pid: &str, batch: Batch) -> Result<()> {
-        self.insert_batch(pid, batch, None)
-    }
-
-    pub(super) fn insert_batch(
-        &self,
-        pid: &str,
-        batch: Batch,
-        reduction: Option<&str>,
-    ) -> Result<()> {
         let mut conn = self.connection(pid)?;
         let tx = conn.transaction_with_behavior(Immediate)?;
-        self.write_batch(&tx, pid, batch, reduction)?;
+        self.write_batch(&tx, pid, batch, None)?;
         tx.commit()?;
         Ok(())
     }
@@ -220,12 +279,21 @@ impl Studio {
     pub fn enqueue_character_set(&self, pid: &str, batches: Vec<Batch>) -> Result<()> {
         let mut conn = self.connection(pid)?;
         let tx = conn.transaction_with_behavior(Immediate)?;
+        let set_id = id();
         for batch in batches {
-            if batch.mode != "real" || batch.kind != "character" || batch.reference_id.is_none() {
+            if batch.mode != "real"
+                || batch.kind != "character"
+                || batch.reference_id.is_none()
+                || batch.identity.is_some()
+            {
                 return Err(Error::State);
             }
             let bid = batch.batch_id.clone();
             self.write_batch(&tx, pid, batch, None)?;
+            tx.execute(
+                "INSERT INTO character_sets(batch_id,set_id) VALUES(?1,?2)",
+                params![bid, set_id],
+            )?;
             tx.execute(
                 "INSERT INTO character_checks(job_id) SELECT id FROM jobs WHERE batch_id=?1",
                 [bid],
@@ -257,10 +325,17 @@ impl Studio {
     pub fn checked_siblings(&self, pid: &str, jid: &str) -> Result<Vec<Job>> {
         let conn = self.connection(pid)?;
         let mut query = conn.prepare(
-            "SELECT peer.id FROM character_checks current_check
-             JOIN jobs root ON root.id=coalesce(current_check.retry_of,current_check.job_id)
+            "WITH checked AS (
+               SELECT c.job_id,c.verdict,coalesce(parent.root_id,src.retry_of,src.job_id) AS root_id
+               FROM character_checks c
+               LEFT JOIN reduction_trials trial ON trial.job_id=c.job_id
+               JOIN character_checks src ON src.job_id=coalesce(trial.root_id,c.job_id)
+               LEFT JOIN reduction_trials parent ON parent.job_id=src.retry_of
+             )
+             SELECT peer.id FROM checked current_check
+             JOIN jobs root ON root.id=current_check.root_id
              JOIN jobs sibling ON sibling.batch_id=root.batch_id AND sibling.view<>root.view
-             JOIN character_checks c ON coalesce(c.retry_of,c.job_id)=sibling.id
+             JOIN checked c ON c.root_id=sibling.id
              JOIN jobs peer ON peer.id=c.job_id
              WHERE current_check.job_id=?1 AND c.verdict='기초 검사 통과'
              AND peer.state='succeeded'
@@ -280,23 +355,22 @@ impl Studio {
         let mut conn = self.connection(pid)?;
         let tx = conn.transaction_with_behavior(Immediate)?;
         let j = job(&tx, jid)?;
+        if j.identity.is_some() {
+            return Err(Error::State);
+        }
         if paused(&tx)? || j.state != "succeeded" || j.trashed_at.is_some() {
             return Ok(());
         }
-        let Some(first) = tx
-            .query_row(
-                "SELECT retry_of IS NULL FROM character_checks WHERE job_id=?1 AND verdict IS NULL",
-                [jid],
-                |r| r.get::<_, bool>(0),
-            )
-            .optional()?
-        else {
+        if !tx
+            .prepare("SELECT 1 FROM character_checks WHERE job_id=?1 AND verdict IS NULL")?
+            .exists([jid])?
+        {
             return Ok(());
-        };
+        }
         let verdict = match result {
             Err(_) => "수동 검수 필요 · 이미지 확인 실패".to_owned(),
             Ok(None) => "기초 검사 통과".to_owned(),
-            Ok(Some(note)) if first && j.latest_review_status.is_none() => {
+            Ok(Some(note)) if j.retry_of.is_none() && j.latest_review_status.is_none() => {
                 let raw: String = tx.query_row(
                     "SELECT batch_json FROM recipes WHERE batch_id=?1",
                     [j.batch_id],
@@ -305,6 +379,8 @@ impl Studio {
                 let mut batch: Batch = serde_json::from_str(&raw)?;
                 let bid = id();
                 batch.batch_id = bid.clone();
+                batch.width = j.width;
+                batch.height = j.height;
                 let seed = j.seed.parse::<u64>().map_err(|_| Error::State)?;
                 batch.seeds = vec![retry_seed(seed, &j.view).to_string()];
                 batch.views = vec![j.view];
@@ -328,15 +404,14 @@ impl Studio {
         Ok(())
     }
 
-    fn write_batch(
+    pub(super) fn write_batch(
         &self,
         tx: &Connection,
         pid: &str,
         mut batch: Batch,
         reduction: Option<&str>,
     ) -> Result<()> {
-        let feedback = self.prepare(tx, pid, &mut batch)?;
-        let combos = preview_with_feedback(&batch, feedback.as_ref())?;
+        let (combos, feedback) = self.prepare_batch(tx, pid, &mut batch)?;
         if !combos.iter().any(|c| c.selected) {
             return Err(Error::Invalid("한 조합 이상 선택하세요."));
         }
@@ -344,18 +419,18 @@ impl Studio {
         if let Some(original) = reduction {
             let previous = job(tx, original)?;
             if previous.state != "failed"
-                || !previous
-                    .error
-                    .as_deref()
-                    .is_some_and(|e| e.contains("GPU_OOM"))
+                || previous.mode != "real"
+                || previous.low_memory != batch.low_memory
+                || !previous.error.as_deref().is_some_and(memory_failure)
                 || previous.width < batch.width
                 || previous.height < batch.height
                 || previous.width * previous.height <= batch.width * batch.height
             {
                 return Err(Error::Invalid(
-                    "GPU 메모리 부족으로 실패한 작업의 크기를 줄여 다시 요청하세요.",
+                    "메모리 부족으로 실패한 작업의 크기를 줄여 다시 요청하세요.",
                 ));
             }
+            crate::monitoring::ensure_no_trial(tx, original)?;
         }
         let existing: Option<String> = tx
             .query_row(
@@ -416,30 +491,83 @@ impl Studio {
                     "INSERT INTO reductions(job_id,original_id) VALUES(?1,?2)",
                     params![jid, original],
                 )?;
+                tx.execute(
+                    "INSERT INTO reduction_trials(job_id,root_id)
+                     VALUES(?1,coalesce((SELECT root_id FROM reduction_trials WHERE job_id=?2),?2))",
+                    params![jid, original],
+                )?;
+                // A reduction is not an automatic retry. Keep the check itself on
+                // the new job, and read the retry lineage from its original.
+                tx.execute(
+                    "INSERT INTO character_checks(job_id)
+                     SELECT ?1 FROM character_checks WHERE job_id=?2",
+                    params![jid, original],
+                )?;
+            } else if batch.identity.is_some() && batch.mode == "real" {
+                tx.execute("INSERT INTO character_checks(job_id) VALUES(?1)", [jid])?;
             }
         }
         Ok(())
     }
 
-    /// Commit the attempt and deterministic output prefix before a worker may do any I/O.
     pub fn claim_next(&self, pid: &str, allow_real: bool) -> Result<Option<Job>> {
+        self.claim_available(pid, allow_real, allow_real)
+    }
+
+    pub fn claim_available(
+        &self,
+        pid: &str,
+        allow_text: bool,
+        allow_edit: bool,
+    ) -> Result<Option<Job>> {
+        self.claim_with_profiles(pid, allow_text, allow_edit, allow_edit)
+    }
+
+    /// Commit the attempt and deterministic output prefix before a worker may do any I/O.
+    /// Only a simulation may overtake a real job that is waiting for its own graph.
+    pub fn claim_with_profiles(
+        &self,
+        pid: &str,
+        allow_text: bool,
+        allow_edit: bool,
+        allow_low_memory_edit: bool,
+    ) -> Result<Option<Job>> {
         let mut conn = self.connection(pid)?;
         let tx = conn.transaction_with_behavior(Immediate)?;
         if paused(&tx)? || active(&tx)?.is_some() || pending_recovery(&tx)?.is_some() {
             return Ok(None);
         }
-        let next: Option<String> = tx
+        let next: Option<(String, bool)> = tx
             .query_row(
-                "SELECT id FROM jobs WHERE state='queued' ORDER BY rowid LIMIT 1",
-                [],
-                |r| r.get(0),
+                "SELECT j.id,r.mode='simulation' OR CASE
+                     WHEN r.reference_id IS NULL AND json_extract(style.input_json,'$.style.styleReferenceId') IS NULL THEN ?1
+                     WHEN json_extract(r.batch_json,'$.lowMemory') THEN ?3 ELSE ?2 END
+                 FROM jobs j JOIN recipes r ON r.batch_id=j.batch_id
+                 LEFT JOIN style_revisions style ON style.version=r.version AND json_extract(r.batch_json,'$.projectStyle')
+                 LEFT JOIN reduction_trials trial ON trial.job_id=j.id
+                 WHERE j.state='queued'
+                 ORDER BY trial.job_id IS NULL, j.rowid LIMIT 1",
+                [allow_text, allow_edit, allow_low_memory_edit],
+                |r| Ok((r.get(0)?, r.get(1)?)),
             )
             .optional()?;
-        let Some(jid) = next else { return Ok(None) };
+        let jid = match next {
+            None => return Ok(None),
+            Some((jid, true)) => jid,
+            Some((_, false)) => {
+                let sim: Option<String> = tx
+                    .query_row(
+                        "SELECT j.id FROM jobs j JOIN recipes r ON r.batch_id=j.batch_id
+                     WHERE j.state='queued' AND r.mode='simulation' ORDER BY j.rowid LIMIT 1",
+                        [],
+                        |r| r.get(0),
+                    )
+                    .optional()?;
+                let Some(id) = sim else { return Ok(None) };
+                id
+            }
+        };
         let mut job = job(&tx, &jid)?;
-        if job.mode == "real" && !allow_real {
-            return Ok(None);
-        }
         job.state = "submitting".to_owned();
         job.sequence += 1;
         job.attempt += 1;
@@ -528,13 +656,14 @@ impl Studio {
                 "cancelled"
             }
             ("failed", Event::Retry) => {
+                crate::monitoring::ensure_no_trial(&tx, jid)?;
                 if let Some(source) = &job.revision_of {
                     crate::trash::ensure_visible(&tx, source)?;
                 }
                 if real {
                     crate::rights::check_planning(&tx, &job.trend_ids)?;
                 }
-                if let Some(rid) = &job.reference_id {
+                for rid in job.reference_ids() {
                     self.checked_reference(&tx, pid, rid)?;
                 }
                 "queued"
@@ -579,7 +708,7 @@ impl Studio {
                     && job.state != "submitting"
                     && (message.contains("SERVER_OFFLINE")
                         || (job.state == "saving" && message.contains("STORAGE_FULL")));
-                if resume_after_pause {
+                if resume_after_pause || (real && memory_failure(message)) {
                     tx.execute("UPDATE projects SET paused=1", [])?;
                 }
                 if uncertain { "needs_review" } else { "failed" }
@@ -590,6 +719,9 @@ impl Studio {
             "UPDATE jobs SET state=?1,sequence=sequence+1,error=?2 WHERE id=?3",
             params![next, error, jid],
         )?;
+        if next == "succeeded" && job.reduced_from.is_some() {
+            crate::monitoring::offer_reduction(&tx, &job)?;
+        }
         if !resume_after_pause
             && job.state != "queued"
             && matches!(

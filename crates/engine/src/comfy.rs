@@ -1,4 +1,4 @@
-use crate::graph;
+use crate::{graph, hardware::Server};
 use anyhow::{Context, Result, bail, ensure};
 use gameart_studio::Job;
 use reqwest::{
@@ -15,7 +15,7 @@ use std::{
 use uuid::Uuid;
 
 mod live;
-pub(crate) use live::{Run, now_ms};
+pub(crate) use live::{Run, now_ms, oom_hint};
 
 pub(crate) const MAX_PNG: u64 = 32 * 1024 * 1024;
 const MAX_JSON: u64 = 32 * 1024 * 1024;
@@ -68,6 +68,37 @@ impl Local {
         serde_json::from_slice(&self.get(url, MAX_JSON)?).context("서버 JSON 형식 오류")
     }
 
+    pub(crate) fn release_idea_model(&self, instance: &str) -> Result<()> {
+        let response = self
+            .http
+            .post(format!("{}/api/v1/models/unload", self.base))
+            .json(&json!({"instance_id":instance}))
+            .send()?;
+        bounded(response, 65536)?;
+        Ok(())
+    }
+
+    pub(crate) fn free_idle_models(&self) -> Result<()> {
+        ensure!(
+            self.system_stats()?.backend == "cuda",
+            "ComfyUI GPU 서버를 확인하세요."
+        );
+        let queue = self.read("/queue")?;
+        ensure!(
+            ["queue_running", "queue_pending"]
+                .iter()
+                .all(|key| queue[*key].as_array().is_some_and(Vec::is_empty)),
+            "ComfyUI에 진행 또는 대기 중인 작업이 있습니다. 완료 후 다시 시도하세요."
+        );
+        let response = self
+            .http
+            .post(format!("{}/free", self.base))
+            .json(&json!({"unload_models":true,"free_memory":true}))
+            .send()?;
+        bounded(response, 65536)?;
+        Ok(())
+    }
+
     pub fn complete(&self, payload: &Value) -> Result<String> {
         let response = self
             .http
@@ -81,16 +112,48 @@ impl Local {
             .unwrap_or_default()
             .to_owned())
     }
-    pub fn server_info(&self) -> Result<(String, Value)> {
-        let stats = self.read("/system_stats")?;
-        let version = stats["system"]["comfyui_version"]
-            .as_str()
-            .context("ComfyUI 버전 누락")?;
-        Ok((version.to_owned(), self.read("/object_info")?))
+    pub fn system_stats(&self) -> Result<Server> {
+        // Other local services may be listening on the selected port. Do not
+        // request node metadata, upload references or submit jobs to one.
+        let response = self
+            .http
+            .get(format!("{}/system_stats", self.base))
+            .timeout(Duration::from_secs(5))
+            .send()
+            .map_err(|e| {
+                if e.is_connect() || e.is_timeout() {
+                    anyhow::anyhow!(
+                        "SERVER_OFFLINE · 로컬 서버가 응답하지 않습니다. 연결과 포트를 확인하세요."
+                    )
+                } else {
+                    anyhow::anyhow!("PORT_CONFLICT · 이 포트의 HTTP 응답을 확인할 수 없습니다.")
+                }
+            })?;
+        let status = response.status();
+        if status.is_redirection() || status == reqwest::StatusCode::NOT_FOUND {
+            bail!(
+                "PORT_CONFLICT · /system_stats HTTP {status} · 다른 프로그램이 포트를 사용 중인지 확인하세요."
+            )
+        }
+        let bytes =
+            bounded(response, 256 * 1024).context("SERVER_OFFLINE · /system_stats 응답 오류")?;
+        let stats = serde_json::from_slice(&bytes)
+            .context("PORT_CONFLICT · ComfyUI의 /system_stats JSON 응답이 아닙니다.")?;
+        Server::parse(&stats)
     }
 
-    pub fn preflight(&self, job: &Job) -> Result<String> {
-        let (version, nodes) = self.server_info()?;
+    pub fn nodes(&self) -> Result<Value> {
+        self.read("/object_info")
+            .context("GRAPH_INCOMPATIBLE · ComfyUI 노드 목록을 가져오지 못했습니다.")
+    }
+
+    pub fn preflight(&self, job: &Job, settings: &crate::Settings) -> Result<String> {
+        let server = self
+            .system_stats()
+            .context("GRAPH_INCOMPATIBLE · ComfyUI 연결 확인 실패")?;
+        settings.check_backend(&server)?;
+        let version = server.version;
+        let nodes = self.nodes()?;
         graph::check_job_nodes(job, &nodes, &version)
             .map_err(|e| anyhow::anyhow!("GRAPH_INCOMPATIBLE · {e}"))?;
         Ok(version)
@@ -139,14 +202,32 @@ impl Local {
         if run.cancelling()? {
             return Ok(None);
         }
+        // Verify the project image independently, before uploading either input.
+        // The same file may serve both roles without a second HTTP request.
+        let style = job
+            .style_reference_id
+            .as_deref()
+            .filter(|rid| Some(*rid) != job.reference_id.as_deref())
+            .map(|rid| crate::reference::checked(run.db, run.pid, rid))
+            .transpose()?;
         let uploaded = match (&job.reference_id, reference) {
             (Some(rid), Some(bytes)) => Some(self.upload(rid, bytes)?),
             (None, None) => None,
             _ => bail!("선택한 참조 이미지와 작업 정보가 다릅니다."),
         };
+        let style_upload = match style {
+            Some((source, bytes)) => {
+                if run.cancelling()? {
+                    return Ok(None);
+                }
+                Some(self.upload(&source.id, bytes)?)
+            }
+            None if job.style_reference_id.is_some() => uploaded.clone(),
+            None => None,
+        };
         let requested = Uuid::new_v4().to_string();
         let mut payload = json!({
-            "prompt":graph::build(job, uploaded.as_deref())?,
+            "prompt":graph::build_with_style(job, uploaded.as_deref(), style_upload.as_deref())?,
             "client_id":run.client_id,
             "prompt_id": requested,
             "extra_data":{"gameart_job_id":job.id,"gameart_attempt":job.attempt}

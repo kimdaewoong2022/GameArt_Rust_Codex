@@ -7,6 +7,10 @@ use crate::{Error, Result, paths::check_id};
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct Style {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub style_reference_id: Option<String>,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub technique: String,
     pub palette: String,
     pub line: String,
     pub detail: String,
@@ -25,6 +29,9 @@ pub struct ProjectInput {
 
 impl ProjectInput {
     pub(super) fn validate(&self) -> Result<()> {
+        if let Some(rid) = &self.style.style_reference_id {
+            check_id(rid)?;
+        }
         if self.name.trim().is_empty() {
             return Err(Error::Invalid("프로젝트 이름을 입력하세요."));
         }
@@ -32,6 +39,7 @@ impl ProjectInput {
             &self.name,
             &self.genre,
             &self.aspect,
+            &self.style.technique,
             &self.style.palette,
             &self.style.line,
             &self.style.detail,
@@ -121,6 +129,18 @@ pub struct RearPatch {
     pub h: u32,
 }
 
+/// The face always uses pixel coordinates of the full-body anchor. Optional
+/// outfit regions are in thousandths of that same image, like rear patches.
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct Identity {
+    pub mode: String,
+    pub face: PortraitCrop,
+    pub anchor_id: String,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub regions: Vec<RearPatch>,
+}
+
 impl RearPatch {
     pub fn valid(self) -> bool {
         [(self.x, self.w), (self.y, self.h)]
@@ -164,6 +184,11 @@ pub fn is_rear_view(view: &str) -> bool {
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct Batch {
+    // Keep the serialized form of existing recipes byte-identical when disabled.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub project_style: bool,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub low_memory: bool,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub mirror_rear: bool,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -180,6 +205,8 @@ pub struct Batch {
     pub portrait_crop: Option<PortraitCrop>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub face_mask: Option<FaceMask>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub identity: Option<Identity>,
     pub seeds: Vec<String>,
     pub excluded: Vec<u32>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -208,12 +235,18 @@ pub struct Combo {
 
 /// Enumerate before filtering. The ordinal is stable across selection changes.
 pub fn preview_batch(batch: &Batch) -> Result<Vec<Combo>> {
-    preview_with_feedback(batch, None)
+    if batch.project_style {
+        return Err(Error::Invalid(
+            "프로젝트 스타일을 적용하려면 프로젝트에서 미리보기를 실행하세요.",
+        ));
+    }
+    compose_batch(batch, None, None)
 }
 
-pub(super) fn preview_with_feedback(
+pub(super) fn compose_batch(
     batch: &Batch,
     feedback: Option<&ReviewInput>,
+    style: Option<&Style>,
 ) -> Result<Vec<Combo>> {
     check_id(&batch.batch_id)?;
     if let Some(id) = &batch.reference_id {
@@ -261,6 +294,23 @@ pub(super) fn preview_with_feedback(
             return Err(Error::Invalid("제외한 조합의 번호를 확인하세요."));
         }
     }
+    // Extract any old labelled style lines before a lock, view or portrait
+    // instruction changes their sentence boundaries. Never edit the recipe.
+    let normalized;
+    let batch = if let Some(style) = style
+        && let std::borrow::Cow::Owned(prompt) = style.without_directives(&batch.prompt)?
+    {
+        normalized = Batch {
+            prompt,
+            ..batch.clone()
+        };
+        &normalized
+    } else {
+        batch
+    };
+    if let Some(identity) = &batch.identity {
+        identity.validate(batch)?;
+    }
     let base = crate::lineage::prompt(batch, feedback)?;
     if batch.mirror_rear
         && (batch.reference_id.is_none()
@@ -305,10 +355,17 @@ pub(super) fn preview_with_feedback(
                 "변형 문구는 중복 없이 300자 이내로 입력하세요.",
             ));
         }
-        let prompt = crate::character::compose(batch, view, &base, feedback)?;
+        let mut prompt = crate::character::compose(batch, view, &base, feedback)?;
+        if let Some(style) = style {
+            prompt = style.apply_to_prompt(&prompt)?;
+            if style.style_reference_id.is_some() {
+                let direction = crate::style::image_direction(batch);
+                prompt = format!("{direction}\n{prompt}");
+            }
+        }
         if base.is_empty() || prompt.chars().count() > 4000 {
             return Err(Error::Invalid(
-                "변형 문구를 포함해 1~4,000자로 프롬프트를 입력하세요.",
+                "프로젝트 스타일과 변형 문구를 포함해 1~4,000자로 프롬프트를 입력하세요.",
             ));
         }
         for seed in &batch.seeds {
@@ -365,6 +422,12 @@ pub struct Progress {
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Job {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub style_reference_id: Option<String>,
+    #[serde(default)]
+    pub project_style: bool,
+    #[serde(default)]
+    pub low_memory: bool,
     #[serde(default)]
     pub mirror_rear: bool,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -373,6 +436,13 @@ pub struct Job {
     pub portrait_crop: Option<PortraitCrop>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub face_mask: Option<FaceMask>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub identity: Option<Identity>,
+    /// Detected square in the output PNG, in output pixels.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub identity_match: Option<PortraitCrop>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub identity_score: Option<u32>,
     pub id: String,
     pub batch_id: String,
     pub version: u32,
@@ -421,11 +491,34 @@ pub struct Job {
     pub scene: BTreeMap<String, String>,
 }
 
+impl Job {
+    /// The same registered image may supply both subject and style.
+    pub fn reference_ids(&self) -> impl Iterator<Item = &str> {
+        let content = self.reference_id.as_deref();
+        let style = self
+            .style_reference_id
+            .as_deref()
+            .filter(|rid| Some(*rid) != content);
+        content.into_iter().chain(style)
+    }
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ReductionOffer {
+    pub job_id: String,
+    pub width: u32,
+    pub height: u32,
+    pub count: usize,
+}
+
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Snapshot {
     pub project: Project,
     pub paused: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reduction_offer: Option<ReductionOffer>,
     pub jobs: Vec<Job>,
 }
 

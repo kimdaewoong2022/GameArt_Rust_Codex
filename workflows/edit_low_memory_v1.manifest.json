@@ -1,0 +1,86 @@
+{
+  "source": "https://github.com/Comfy-Org/workflow_templates/blob/0805a5fd8701985515e2893b040d670e897ebdcd/templates/image_flux2_klein_image_edit_4b_distilled.json",
+  "sourceSha256": "057c07ec9e0b639fc445746f65f14100b273999d7638931fc9197f42cc280f2e",
+  "sha256": "2f2825b54d4f386f51178235a87504208c7069df9e26b477cb1c9cf0d86cf923",
+  "comfyVersion": "0.49.0",
+  "output": "9",
+  "patches": {
+    "prompt": [
+      "75:74",
+      "text",
+      "STRING",
+      1,
+      4000
+    ],
+    "prefix": [
+      "9",
+      "filename_prefix",
+      "STRING",
+      1,
+      100
+    ],
+    "seed": [
+      "75:73",
+      "noise_seed",
+      "INT",
+      0,
+      "18446744073709551615"
+    ],
+    "reference": [
+      "76",
+      "image",
+      "STRING",
+      48,
+      48
+    ],
+    "schedulerWidth": [
+      "75:62",
+      "width",
+      "INT",
+      512,
+      1536
+    ],
+    "schedulerHeight": [
+      "75:62",
+      "height",
+      "INT",
+      512,
+      1536
+    ],
+    "width": [
+      "75:66",
+      "width",
+      "INT",
+      512,
+      1536
+    ],
+    "height": [
+      "75:66",
+      "height",
+      "INT",
+      512,
+      1536
+    ]
+  },
+  "nodes": {
+    "9": "SaveImage",
+    "76": "LoadImage",
+    "75:61": "KSamplerSelect",
+    "75:70": "UNETLoader",
+    "75:71": "CLIPLoader",
+    "75:72": "VAELoader",
+    "75:66": "EmptyFlux2LatentImage",
+    "75:80": "ImageScaleToTotalPixels",
+    "75:62": "Flux2Scheduler",
+    "75:74": "CLIPTextEncode",
+    "75:82": "ConditioningZeroOut",
+    "75:121": "ReferenceLatent",
+    "75:123": "ReferenceLatent",
+    "75:122": "VAEEncode",
+    "75:64": "SamplerCustomAdvanced",
+    "75:65": "VAEDecode",
+    "75:73": "RandomNoise",
+    "75:63": "CFGGuider"
+  },
+  "profile": "edit_low_memory_v1"
+}

@@ -15,8 +15,8 @@ function rectangle(a: Point, b: Point): RearPatch {
   return { x: Math.min(a.x, b.x), y: Math.min(a.y, b.y), w: Math.abs(a.x - b.x), h: Math.abs(a.y - b.y) };
 }
 
-export function RearPatches({ src, width, height, patches = [], change }: {
-  src: string; width: number; height: number; patches?: RearPatch[]; change: (patches: RearPatch[]) => void;
+export function RearPatches({ src, width, height, patches = [], change, outfit = false }: {
+  src: string; width: number; height: number; patches?: RearPatch[]; change: (patches: RearPatch[]) => void; outfit?: boolean;
 }) {
   const [size, setSize] = useState<{ w: number; h: number }>();
   const [drag, setDrag] = useState<{ start: Point; end: Point; id: number }>();
@@ -25,9 +25,14 @@ export function RearPatches({ src, width, height, patches = [], change }: {
   const active = size && !mismatch && patches.length < limit;
   const shown = drag ? [...patches, rectangle(drag.start, drag.end)] : patches;
   return <details className="rear-patches">
-    <summary>후면 장비 영역 보존 <small>{patches.length} / {limit}</small></summary>
-    <p>정면 원본에서 무기나 장식을 드래그하세요. 선택 영역을 좌우 반전해 후면에 옮기고 가장자리 4px를 부드럽게 섞습니다.</p>
-    <p>대상 둘레에 4px 이상 여유를 두고 손과 몸통을 피하세요. 자세가 달라지면 정면의 일부가 남을 수 있습니다. 밝은 단색 배경은 종이색과 경계에 걸친 가는 자루의 연결을 보정합니다.</p>
+    <summary>{outfit ? "의상 편집 영역 · 선택 사항" : "후면 장비 영역 보존"} <small>{patches.length} / {limit}</small></summary>
+    {outfit ? <>
+      <p>바꿀 옷 둘레에 6px 이상 여유를 두고 드래그하세요. 선택한 영역 밖은 기준본을 유지합니다.</p>
+      <p>전체 의상을 바꾸려면 영역을 비워 두세요. 머리 주변은 보호하지만 배경이나 손, 장비도 달라질 수 있습니다.</p>
+    </> : <>
+      <p>정면 원본에서 무기나 장식을 드래그하세요. 선택 영역을 좌우 반전해 후면에 옮기고 가장자리 4px를 부드럽게 섞습니다.</p>
+      <p>대상 둘레에 4px 이상 여유를 두고 손과 몸통을 피하세요. 자세가 달라지면 정면의 일부가 남을 수 있습니다. 밝은 단색 배경은 종이색과 경계에 걸친 가는 자루의 연결을 보정합니다.</p>
+    </>}
     <div className="patch-image" data-active={!!active} style={{ width: size && 58 * size.w / size.h + "vh" }}
       onPointerDown={e => {
         if (!active || drag || e.button !== 0 || e.currentTarget.closest("fieldset:disabled")) return;
@@ -48,7 +53,7 @@ export function RearPatches({ src, width, height, patches = [], change }: {
         else change([...patches, patch]);
       }}
       onLostPointerCapture={e => { if (e.pointerId === drag?.id) setDrag(undefined); }}>
-      <img src={src} alt="후면에 보존할 정면 장비 영역" draggable={false}
+      <img src={src} alt={outfit ? "의상을 바꿀 영역 선택" : "후면에 보존할 정면 장비 영역"} draggable={false}
         onLoad={e => setSize({ w: e.currentTarget.naturalWidth, h: e.currentTarget.naturalHeight })} />
       {shown.map(({ x, y, w, h }, i) => <span key={i} style={{
         left: x / 10 + "%", top: y / 10 + "%", width: w / 10 + "%", height: h / 10 + "%",

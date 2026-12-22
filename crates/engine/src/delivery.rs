@@ -347,24 +347,29 @@ pub fn deliver(studio: &Studio, pid: &str, request: Delivery) -> Result<PathBuf>
                 credits.insert(name.trim().to_owned());
             }
         }
-        // Validate every immutable parent and reference, including externally imported ones.
-        let mut parent = Some(job.clone());
-        let mut visited = HashSet::new();
+        // The rights audit above rejects cycles. Content and style can share
+        // ancestors, so verify each original and each registered file once.
+        let mut pending = vec![job.clone()];
+        let mut visited = HashSet::from([job.id.clone()]);
+        let mut files = HashSet::new();
         let mut refs = Vec::new();
-        while let Some(current) = parent {
-            ensure!(visited.insert(current.id.clone()), "기준본 순환 오류");
+        while let Some(current) = pending.pop() {
             if current.id != job.id {
                 check_version(&current)?;
                 media::checked(studio, pid, &current)?;
             }
-            if let Some(rid) = &current.reference_id {
-                refs.push(crate::reference::checked(studio, pid, rid)?.0);
+            for rid in current.reference_ids() {
+                if !files.insert(rid.to_owned()) {
+                    continue;
+                }
+                let reference = crate::reference::checked(studio, pid, rid)?.0;
+                if let Some(parent) = &reference.parent_job_id
+                    && visited.insert(parent.clone())
+                {
+                    pending.push(studio.job(pid, parent)?);
+                }
+                refs.push(reference);
             }
-            parent = current
-                .parent_job_id
-                .as_deref()
-                .map(|id| studio.job(pid, id))
-                .transpose()?;
         }
         let raw = media::checked(studio, pid, &job)?;
         let mut image = media::decode(&raw, &job)?.into_rgba8();

@@ -1,0 +1,9 @@
+.model-help { margin-top: 17px; border-top: 1px solid var(--line); padding-top: 15px; }
+.model-help > summary { color: var(--accent); font-size: 14px; font-weight: 590; }
+.model-help > p { margin-top: 8px; }
+.model-file { margin-top: 13px; display: grid; gap: 5px; font-size: 14px; }
+.model-file + .model-file { border-top: 1px solid var(--line); padding-top: 13px; }
+.model-file code { display: block; user-select: all; }
+.model-file .row { flex-wrap: wrap; gap: 6px; }
+.model-file details[open] { width: 100%; }
+.model-file details code { margin-top: 6px; }
