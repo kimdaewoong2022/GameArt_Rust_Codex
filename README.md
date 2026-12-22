@@ -2,6 +2,28 @@
 
 한국어로 캐릭터와 배경을 기획하고 Windows PC에서 FLUX.2 Klein 4B Distilled로 생성하는 Rust 데스크톱 앱이다. 프로젝트별로 스타일, 시드, 기준본, 검수와 권리 판정을 관리하고, 채택본을 PNG·무손실 WebP와 게임용 manifest로 내보낸다. [진행표](docs/progress.md)와 [실기기 종합 시험](docs/rehearsal.md)에 검증 범위와 남은 출시 조건을 기록했다.
 
+## 게임 제작에서의 장점과 한계
+
+여러 NPC의 대화용 초상화나 캐릭터 시트를 반복해서 만드는 1인 개발자와 소규모 팀에 특히 유용하다.
+
+- 정면 전신 한 장으로 **3면도와 표정 3종**을 만들고, 기초 검사를 통과하지 못한 컷만 한 번 더 생성한다.
+- [표정만 변경](docs/character-gear.md)을 사용하면 얼굴 편집 영역 밖의 머리카락과 의상을 기준본 그대로 유지할 수 있다.
+- 기준본과 재생성 결과를 겹쳐 비교하고, 채택 이력과 사용 권한을 확인한 뒤 [게임용 파일](docs/delivery.md)을 내보낼 수 있다.
+
+### 0.5.2 실제 생성 예시
+
+| 기준본 · 정면 · 측면 · 후면 | 미소 · 놀람 · 찡그림 |
+|:---:|:---:|
+| ![방패 경비병의 기준본과 3면도](docs/images/shield-guard-views.jpg) | ![은발과 갑옷을 유지한 방패 경비병의 표정 3종](docs/images/shield-guard-expressions.jpg) |
+| ![수정 지팡이를 든 마법사의 기준본과 3면도](docs/images/crystal-mage-views.jpg) | ![보라색 후드를 유지한 마법사의 표정 3종](docs/images/crystal-mage-expressions.jpg) |
+| ![측면에서 도끼날이 검처럼 바뀐 도끼병의 기준본과 3면도](docs/images/axe-warrior-views.jpg) | ![도끼병의 미소, 놀람, 찡그림](docs/images/axe-warrior-expressions.jpg) |
+
+마지막 줄의 도끼병은 측면을 다시 생성해도 도끼날이 검처럼 길게 그려졌다. 기초 검사를 통과한 컷도 방패 문양이나 가방 잠금장치 같은 세부 요소는 사람이 확인해야 한다.
+
+[0.5.2 실기 시험](docs/progress.md)에서 캐릭터 8종을 각각 6컷씩 제작했다. 48컷 중 44컷이 첫 검사를 통과했고, 측면·후면 4컷을 다시 만든 뒤 총 **47컷(97.9%)이 기초 검사를 통과**했다. 실제 게임에 채택한 비율은 측정하지 않았다.
+
+캐릭터당 자동 처리 시간은 재생성을 포함해 **평균 45.1초**였다. 초기 환경 점검과 사람의 검수·수정 시간은 제외했다. 같은 모델을 ComfyUI에서 직접 사용할 때와 비교한 시간·비용 절감률은 측정하지 않았다.
+
 ## 이 PC에서 실행
 
 기존 앱의 작업이 끝나면 창을 닫고 [Start-GameArt.cmd](Start-GameArt.cmd)를 실행한다. 기본 포트 8188에 서버가 없으면 전용 ComfyUI를 최소화된 콘솔로 실행한 뒤 앱을 연다. 실행기는 `target\desktop-052\release\gameart.exe`를 먼저 찾고, 없으면 기존 `target\desktop-051\release`, `target\desktop-05\release`, `target\desktop-04\release`, `target\desktop-03\release`, `target\desktop\release`, `target\release` 순으로 찾는다. 서버는 앱과 독립적으로 실행된다. 전용 콘솔은 작업을 마친 후 Ctrl+C로 종료할 수 있다. 기존 프로젝트는 처음 열 때 스키마가 갱신되므로 구버전과 번갈아 열지 않는다.
