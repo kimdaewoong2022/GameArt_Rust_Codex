@@ -16,7 +16,29 @@ window.addEventListener("DOMContentLoaded", async () => {
     }
     throw new Error("timeout " + label + " " + (query('[role=alert]')?.textContent ?? ""));
   };
-  const click = async text => (await wait(text, () => button(text))).click();
+  let checked = 0;
+  function checkLayout(el, label) {
+    if (gpu || ideas) return;
+    // A DOM click alone also works on controls hidden under a sticky panel.
+    for (const panel of document.querySelectorAll(
+      "html, .welcome-box, .project-form, .app, .sidebar, .content, .editor, .preview, " +
+      ".prompt-editor, .prompt-controls, .prompt-output, .queue-pages, .job-row, .diagnostic"
+    )) {
+      if (panel.clientWidth && panel.scrollWidth > panel.clientWidth + 2) {
+        throw new Error("horizontal overflow before " + label + " in " + (panel.className || panel.tagName));
+      }
+    }
+    el.scrollIntoView({ block: "center", inline: "nearest" });
+    const rect = el.getBoundingClientRect();
+    const hit = document.elementFromPoint(rect.x + rect.width / 2, rect.y + rect.height / 2);
+    if (!el.contains(hit)) throw new Error("unreachable button " + label);
+    checked++;
+  }
+  const click = async text => {
+    const el = await wait(text, () => button(text));
+    checkLayout(el, text);
+    el.click();
+  };
   const fill = (element, text) => {
     Object.getOwnPropertyDescriptor(Object.getPrototypeOf(element), "value").set.call(element, text);
     element.dispatchEvent(new Event("input", { bubbles: true }));
@@ -279,6 +301,7 @@ window.addEventListener("DOMContentLoaded", async () => {
       await click("13건 시뮬레이션 시작");
     }
     const pause = await wait("queue", () => button("다음 작업부터 일시정지"));
+    checkLayout(pause, "일시정지");
     const before = performance.now();
     pause.click();
     await wait("pause", () => button("대기열 재개"));
@@ -385,7 +408,8 @@ window.addEventListener("DOMContentLoaded", async () => {
     await click("현재 프로젝트 백업");
     await click("새 프로젝트로 복원");
     await wait("restore", () => query(".project-picker select")?.options.length === 2);
-    document.title = "QA:PASS gpu=" + gpu + " ideas=" + ideas + " pause_ms=" + latency + ideaSeconds;
+    document.title = "QA:PASS gpu=" + gpu + " ideas=" + ideas + " pause_ms=" + latency + ideaSeconds +
+      " viewport=" + innerWidth + "x" + innerHeight + " dpr=" + devicePixelRatio + " buttons=" + checked;
   } catch (error) {
     document.title = "QA:FAIL " + String(error).slice(0, 400);
   }

@@ -18,9 +18,6 @@ pub fn parse(args: &mut impl Iterator<Item = String>) -> Result<Settings> {
     };
     let models = settings.dir()?;
     ensure!(models.is_dir(), "지정한 models 폴더를 확인하세요.");
-    eprintln!(
-        "실제 시험 대상 127.0.0.1:{port} · {} · 서버에 입력·결과와 이력이 남을 수 있습니다.",
-        models.display()
-    );
+    eprintln!("실제 시험 대상 127.0.0.1:{port} · 서버에 입력·결과와 이력이 남을 수 있습니다.");
     Ok(settings)
 }

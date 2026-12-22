@@ -1,4 +1,6 @@
-# 0.2.0 실기기 검증 기록
+# 실기기 검증 기록
+
+## 0.2.0 기준 장비와 종합 시험
 
 2026-12-21, Windows 11, RTX 5070 Ti 16GB, ComfyUI 0.49.0에서 [고정한 세 가중치](runtime.md)와 [생성](../workflows/text_v1.manifest.json)·[참조 편집](../workflows/edit_v1.manifest.json) 그래프를 사용했다. 모든 시험은 기존 업무 프로젝트에서 분리했다. **검수자와 권리 판정은 기능 시험용 가상 데이터다.** 실제 외부 납품 승인으로 사용할 수 없다.
 
@@ -74,10 +76,21 @@ $models = "$PWD\.runtime\ComfyUI\models"
 
 ~~~powershell
 npm --prefix apps/desktop run build
+$env:GAMEART_GPU_SMOKE = "0"
+$env:GAMEART_IDEAS_SMOKE = "0"
 cargo test --locked --release -p gameart --features custom-protocol standalone_webview -- --ignored --nocapture
+~~~
+
+**선택 시험**으로 GPU 참조 편집을 실제로 한 건 실행할 때만 다음 블록을 사용한다. 기본 로컬 서버에 예시 입력과 결과, 이력이 남을 수 있다.
+
+~~~powershell
+if ($env:GAMEART_AUTO_PNG) { throw '자동 제작용 참조 경로가 설정되어 있습니다. 별도 PowerShell에서 진행하세요.' }
 $env:GAMEART_GPU_SMOKE = "1"
-cargo test --locked --release -p gameart --features custom-protocol standalone_webview -- --ignored --nocapture
-Remove-Item Env:GAMEART_GPU_SMOKE
+try {
+    cargo test --locked --release -p gameart --features custom-protocol standalone_webview -- --ignored --nocapture
+} finally {
+    Remove-Item Env:GAMEART_GPU_SMOKE
+}
 ~~~
 
 ### 기준본 한 장으로 자동 제작 시험
@@ -98,3 +111,44 @@ try {
 이 모드는 기본 일시정지·삭제·복원 시험 대신 시드 8302로 **기준본 자동 제작**을 실행한다. 작업 대기열에서 각 결과의 자동 검사가 끝날 때까지 기다리고, 검수 목록과 상세 창에서 판정과 PNG를 확인한다. 재생성된 컷이 있으면 해당 원본에서 비교 목록의 자동 재생성 결과를 선택한다. 로그의 `jobs`는 재시도를 포함한 총 작업 수이고 `retries`는 재시도 수다. `QA:PASS`는 검수 흐름이 작동했다는 뜻이다. 도안 일치와 납품 여부는 별도로 검수한다.
 
 NSIS 설치 파일은 6,194,082바이트, SHA-256은 `1f1800b7f7cd03aa5901abf252bac2a73832df5b2bc1b8724324f453dcd6599b`였다. 7-Zip으로 압축 무결성을 확인하고 실행 파일과 문서 4개를 추출했다. 실행 파일은 Tauri의 설치 형식 표기 세 바이트만 단독 빌드와 달랐고 문서 4개는 완전히 일치했다. 서명, 별도 PC의 신규 설치·업데이트·제거 및 실제 외부 고객 자료 검수는 이번 시험에 포함하지 않았다.
+
+## 10단계 작은 창과 응답 시간
+
+2026-12-22에 0.5.5 기반 소스에서 [창 설정](../apps/desktop/src-tauri/tauri.conf.json)을 조정했다. 이전 최소 크기 1080×720은 1366×768 화면에서 125%로 확대하면 사용 가능한 높이를 초과했다. 기본 크기 1400×920은 유지하고 시작할 때 작업 영역에 맞춰 줄인다. 최소 클라이언트 크기는 840×400이다. [작은 화면용 스타일](../apps/desktop/src/responsive.css)에서 메뉴 간격을 줄이고, 세로 공간이 좁으면 미리보기 하단의 실행 버튼까지 스크롤할 수 있게 했다.
+
+Windows의 실제 화면은 1920×1080, 작업 영역은 1920×1032, 시스템 배율은 100%였다. 제목 표시줄·작업 표시줄 여유를 두고 창 크기를 정한 뒤 **숨긴 WebView2 시험 프로세스에만 배율을 지정했다**. 아래 표의 CSS 크기와 배율은 앱에서 읽은 `innerWidth`, `innerHeight`와 `devicePixelRatio`다. 1366×768 실물 모니터, Windows 자체의 DPI 전환, 서로 다른 DPI의 모니터 간 창 이동은 미검증이다.
+
+| 가정한 화면 | 요청한 창 크기 | WebView2 배율 | 관측한 CSS 크기 | 일시정지 응답 |
+|---|---|---:|---|---:|
+| 1366×768 | 1325×638 | 125% | 1060×511 | 32ms |
+| 1366×768 | 1320×615 | 150% | 880×410 | 30ms |
+| 1920×1080 | 1750×950 | 125% | 1400×760 | 31ms |
+| 1920×1080 | 1875×930 | 150% | 1250×620 | 32ms |
+
+추가로 100%에서 840×400, 880×410, 1060×510, 1250×620, 1400×760을 시험했다. 4096×2560을 요청했을 때는 실제 작업 영역에 맞춰 1896×977로 줄었다. 100% 여섯 조건의 일시정지 응답은 각각 31ms였다.
+
+각 조건에서 [실제 화면 흐름](../apps/desktop/src-tauri/src/native_test.js)으로 임시 프로젝트를 만들고 저메모리 모의 작업 13건을 처리했다. 메뉴, 편집기, 대기열, 환경 점검, 백업·복원 등을 진행하며 패널의 가로 넘침과 스크롤 후 버튼 중앙의 클릭 가능 여부를 37차례 확인했다. 모든 조건이 통과했다. 일시정지는 클릭부터 재개 버튼이 DOM에 나타난 것을 확인하기까지 30ms 간격으로 관측한 단일 측정값이다. 실제 GPU 작업 중단 시간과 대형 프로젝트의 성능은 별도로 확인해야 한다.
+
+### 화면 시험 재현
+
+별도 PowerShell 창에서 저장소 루트를 연다. Windows 배율 100%에서 아래 명령으로 렌더링 배율 네 가지 조합을 시험한다. 사용 중인 작업 영역에 따라 요청 크기가 줄어들 수 있다. 시험 로그의 `viewport`와 `dpr`을 실제로 확인한 결과로 기록한다.
+
+~~~powershell
+npm --prefix apps/desktop run build
+if ($LASTEXITCODE) { throw 'UI 빌드 실패' }
+$env:GAMEART_GPU_SMOKE = '0'
+$env:GAMEART_IDEAS_SMOKE = '0'
+$previous = $env:WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS
+try {
+    foreach ($case in '1325x638/1.25','1320x615/1.5','1750x950/1.25','1875x930/1.5') {
+        $size, $scale = $case.Split('/')
+        $env:GAMEART_TEST_VIEWPORT = $size
+        $env:WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS = "--force-device-scale-factor=$scale"
+        cargo test --release --locked -p gameart --features custom-protocol standalone_webview -- --ignored --nocapture
+        if ($LASTEXITCODE) { throw "화면 시험 실패 $case" }
+    }
+} finally {
+    $env:WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS = $previous
+    Remove-Item Env:GAMEART_TEST_VIEWPORT -ErrorAction SilentlyContinue
+}
+~~~

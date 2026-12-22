@@ -1,5 +1,11 @@
 # 변경 이력
 
+## 미출시 · 장치별 호환성
+
+- [장치 조회와 선택형 생성 시험](docs/compatibility-tests.md)을 추가했다. GPU 번호와 서버의 주 장치, CPU 실행 옵션을 구분해 기록한다. 실제 시험의 시작 안내에서 모델 폴더 경로를 뺐다.
+- [호환성 표](docs/gpu-compatibility.md)와 [이슈 양식](.github/ISSUE_TEMPLATE/gpu_compatibility.yml)에 기초 연산과 실제 생성, 첫 장과 이후 작업 시간, 메모리 측정 조건을 구분했다.
+- [작은 화면](docs/rehearsal.md#10단계-작은-창과-응답-시간)에 맞춰 시작 창과 스크롤을 조정했다. 화면 버튼 도달성 검사와 [대형 모의 프로젝트 시험](crates/studio/examples/snapshot_bench.rs)을 추가했다.
+
 ## 0.5.5 · 소스 공개 후보
 
 - [화풍 참조 설정](docs/style-consistency.md)에서 캐릭터와 배경 기준본을 함께 지정할 수 있다. 그림의 일부만 참조하거나 색상 팔레트 보정 강도를 조절할 수 있다.

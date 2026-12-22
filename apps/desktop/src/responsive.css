@@ -50,3 +50,18 @@
   .intro { display: none; }
   .cover-link { margin-top: 12px; }
 }
+@media (max-height: 640px) {
+  .sidebar { padding-block: 12px; }
+  .sidebar > * { flex-shrink: 0; }
+  .sidebar .brand { margin-bottom: 12px; }
+  .new-project { margin-block: 2px 8px; }
+  .sidebar nav { gap: 2px; }
+  .sidebar nav button { padding-block: 7px; }
+  .sidebar nav button:nth-child(5) { margin-top: 14px; }
+  .sidebar nav button:nth-child(5)::before { top: -9px; }
+  .engine { padding-block: 9px; }
+}
+/* Keep the submit button in the scrollable page when a sticky preview cannot fit. */
+@media (min-width: 1011px) and (max-height: 500px) {
+  .preview { position: static; }
+}

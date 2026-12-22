@@ -79,11 +79,9 @@ fn portrait_differences_ignore_noise_but_keep_small_expression_changes() {
     }
 }
 
-pub(crate) fn assess(
-    studio: &Studio,
-    pid: &str,
-    j: &gameart_studio::Job,
-) -> Result<Option<&'static str>> {
+/// Inspect a saved automatic cut without scheduling a retry. The caller decides
+/// whether a failed check requires manual review or another generation.
+pub fn assess(studio: &Studio, pid: &str, j: &gameart_studio::Job) -> Result<Option<&'static str>> {
     let (source, bytes) = crate::reference::checked(
         studio,
         pid,

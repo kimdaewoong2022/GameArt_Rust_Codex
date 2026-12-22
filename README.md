@@ -80,11 +80,13 @@ cargo run --locked -p gameart-engine --example smoke -- --simulate
 
 | Windows x64 환경 | 확인 범위와 시작 방법 |
 |---|---|
-| RTX 5070 Ti 16GB · Windows 11 · ComfyUI 0.49.0 | 표준 문구 512×512·832×1216, 저메모리 문구 624×912, 두 모드의 참조 편집 768×512를 확인했다. 저메모리 자동 제작 6장 중 후면 1장은 방패 검수 대상이다. [시험 결과](docs/progress.md) |
+| RTX 5070 Ti 16GB · Windows 11 · ComfyUI 0.49.0 | [기존 서버](docs/gpu-compatibility.md)에서 두 모드의 생성·편집을 확인했다. [저메모리 서버 실측](docs/compatibility-tests.md)에서는 1024×1024 연속 11장, 호수 예시 3장과 경비병 6장을 저장했다. 경비병 전신 3장은 검수 대상이다. |
 | 다른 NVIDIA 카드·노트북·다중 GPU | CUDA 장치를 선택하고 512×512부터 시험한다. 8·12GB급은 저메모리로 시작하기를 권한다. 다른 16·24GB급도 실기 확인이 필요하다. |
-| Intel XPU·CPU | 실험용 전용 환경을 별도로 설치할 수 있다. 해당 환경에서의 실제 생성은 미검증이다. |
-| AMD Radeon 등 | 사용자가 준비한 호환 로컬 서버를 공유 설정으로 연결한다. ROCm 정보 표시를 지원한다. AMD 전용 설치와 실기 검증은 미완료다. |
+| CPU | Ryzen 9 7950X3D에서 기존 PyTorch의 CPU 모드로 512×512 한 장을 확인했다. 시스템 RAM 사용량이 순간 30.8GiB에 달했다. CPU 전용 설치는 미검증이다. |
+| AMD Radeon·Intel XPU | AMD 내장 그래픽은 인식과 OpenCL 기초 연산까지만 확인했다. AMD는 사용자가 준비한 로컬 서버를 연결하고 XPU는 실험용 전용 환경을 설치할 수 있다. 두 장치의 이미지 생성은 미검증이다. |
 | 생성 서버 없음 | 기획, 시뮬레이션, 기존 결과 검수와 백업을 사용할 수 있다. |
+
+[모델 없이 장치만 확인하기](docs/compatibility-tests.md#장치-확인과-선택-시험)와 [GPU 호환성 제보 방법](docs/gpu-compatibility.md#내-환경-기록하기)을 참고한다. 인식 실패나 환경 점검 결과만으로도 제보할 수 있다.
 
 ## 작업 흐름
 

@@ -10,7 +10,11 @@
     "frontendDist":"../dist"
   },
   "app":{
-    "windows":[{"label":"main","title":"GameArt Studio","width":1400,"height":920,"minWidth":1080,"minHeight":720,"center":true}],
+    "windows":[{
+      "label":"main","title":"GameArt Studio","width":1400,"height":920,
+      "minWidth":840,"minHeight":400,"center":true,
+      "preventOverflow":{"width":24,"height":24}
+    }],
     "security":{
       "csp":"default-src 'self'; connect-src ipc: http://ipc.localhost; img-src 'self' data: blob:; style-src 'self' 'unsafe-inline'; font-src 'self'; object-src 'none'; frame-src 'none'; base-uri 'none'",
       "capabilities":[{"identifier":"main","windows":["main"],"permissions":["core:default"]}]

@@ -20,8 +20,8 @@ body:
     id: device
     attributes:
       label: 주 장치, 드라이버, 메모리 용량
-      description: 여러 장치가 있으면 서버가 선택한 주 장치를 적어 주세요. CPU만 사용한 경우에는 RAM 용량을 알려 주세요.
-      placeholder: "RTX 5070 Ti 16GB · 드라이버 621.47 · RAM 미확인"
+      description: 서버가 선택한 장치와 시스템 RAM 용량을 알려 주세요. 노트북·다중 GPU인 경우 함께 적고, 화면에만 표시된 어댑터는 구분해 주세요.
+      placeholder: "RTX 5070 Ti 16GB · 드라이버 621.47 · RAM 32GB · 데스크톱"
     validations:
       required: true
   - type: dropdown
@@ -61,6 +61,7 @@ body:
       label: 확인한 결과
       options:
         - 설치 또는 장치 인식 단계에서 중단
+        - 장치 인식 또는 기초 연산만 확인
         - 환경 점검만 진행
         - 시뮬레이션만 진행
         - 실제 생성 성공
@@ -78,6 +79,12 @@ body:
         저메모리 — 내장 호수 참조 편집 768×512, 1회 중 1회 저장 성공
     validations:
       required: true
+  - type: textarea
+    id: measurements
+    attributes:
+      label: 시간과 메모리 측정값 (선택)
+      description: 이미 측정했다면 첫 장과 이후 작업 수·평균 시간, RAM·VRAM의 관측 최댓값과 단위, 함께 실행한 다른 서버 유무를 적어 주세요. 장치 전체 수치와 프로세스 수치를 구분해 주세요.
+      placeholder: "서버 새로 시작 · 1024×1024 첫 장 51초, 이후 10장 평균 15.35초 · GPU 전체 15,576MiB · 다른 서버 대기 중"
   - type: textarea
     id: recovery
     attributes:

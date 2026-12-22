@@ -11,11 +11,20 @@ fn standalone_webview() {
     let home = tempfile::tempdir().unwrap();
     let root = home.path().to_owned();
     let mut context = tauri::generate_context!();
-    let window = context.config_mut().app.windows.pop().unwrap();
+    let mut window = context.config_mut().app.windows.pop().unwrap();
     context.config_mut().identifier = "studio.gameart.klein.tests".into();
     let (send, receive) = mpsc::channel();
     let gpu = std::env::var("GAMEART_GPU_SMOKE").is_ok_and(|v| v == "1");
     let ideas = !gpu && std::env::var("GAMEART_IDEAS_SMOKE").is_ok_and(|v| v == "1");
+    // Probe logical client sizes without changing the machine's display settings.
+    if let Ok(viewport) = std::env::var("GAMEART_TEST_VIEWPORT") {
+        assert!(!gpu && !ideas, "layout checks require offline mode");
+        let (w, h) = viewport.split_once('x').expect("use widthxheight");
+        window.width = w.parse::<u16>().expect("logical width").into();
+        window.height = h.parse::<u16>().expect("logical height").into();
+        assert!(window.width >= window.min_width.unwrap_or(1.0));
+        assert!(window.height >= window.min_height.unwrap_or(1.0));
+    }
     let reference = if gpu {
         std::env::var_os("GAMEART_AUTO_PNG").map(|path| {
             let path = std::path::PathBuf::from(path);

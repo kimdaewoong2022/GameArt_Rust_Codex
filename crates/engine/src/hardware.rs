@@ -117,6 +117,8 @@ impl Server {
             "--highvram",
             "--gpu-only",
             "--cpu",
+            "--bf16-unet",
+            "--fast-disk",
         ]
         .into_iter()
         .filter(|flag| {
@@ -249,7 +251,8 @@ fn smi_gpu(line: &str) -> Option<Gpu> {
 }
 
 impl Hardware {
-    pub(crate) fn detect() -> Self {
+    /// Read local hardware counters without contacting a model server.
+    pub fn detect() -> Self {
         #[cfg(windows)]
         let host = windows_host().unwrap_or_default();
         #[cfg(not(windows))]
@@ -404,11 +407,14 @@ mod tests {
             ("privateuseone", "local", "privateuseone"),
         ] {
             let stats = json!({"system":{"comfyui_version":"0.49.0","pytorch_version":version,
-                "argv":["private-path", "--cpu-vae", "--lowvram","--other"]},
+                "argv":["private-path", "--cpu-vae", "--lowvram","--other","--bf16-unet","--fast-disk"]},
                 "devices":[{"type":kind, "name":"device"}]});
             let result = Server::parse(&stats).unwrap();
             assert_eq!(result.backend, backend);
-            assert_eq!(result.memory_flags, ["--lowvram", "--cpu-vae"]);
+            assert_eq!(
+                result.memory_flags,
+                ["--lowvram", "--cpu-vae", "--bf16-unet", "--fast-disk"]
+            );
             assert!(
                 !serde_json::to_string(&result)
                     .unwrap()
